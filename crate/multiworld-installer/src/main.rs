@@ -809,14 +809,14 @@ impl State {
                             }
                             Ok(Message::MultiworldInstalled)
                         })
-                    },
+                    }
                     Emulator::EverDrive => {
                         let create_desktop_shortcut = self.create_multiworld_desktop_shortcut;
                         return cmd(async move {
                             let mut new_mw_config = Config::load().await?;
                             new_mw_config.default_frontend = Some(Emulator::EverDrive);
                             new_mw_config.save().await?;
-                            let multiworld_path = PathBuf::from(multiworld_path.expect("multiworld app path must be set for Project64"));
+                            let multiworld_path = PathBuf::from(multiworld_path.expect("multiworld app path must be set for EverDrive"));
                             fs::create_dir_all(multiworld_path.parent().ok_or(Error::Root)?).await?;
                             #[cfg(all(target_os = "linux", debug_assertions))] fs::write(&multiworld_path, include_bytes!("../../../target/debug/multiworld-gui")).await?;
                             #[cfg(all(target_os = "linux", not(debug_assertions)))] fs::write(&multiworld_path, include_bytes!("../../../target/release/multiworld-gui")).await?;

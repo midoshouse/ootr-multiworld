@@ -1,30 +1,110 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use {
-    crate::{
-        flashcart::FlashcartState, persistent_state::PersistentState, subscriptions::{
-            LoggingSubscription,
-            WsSink,
-        }
-    }, async_proto::Protocol, chrono::{
+    std::{
+        borrow::Cow,
+        cell::RefCell,
+        collections::{
+            BTreeMap,
+            HashMap,
+            HashSet,
+        },
+        env,
+        fmt,
+        future::Future,
+        io::prelude::*,
+        mem,
+        num::NonZeroU8,
+        path::{
+            Path,
+            PathBuf,
+        },
+        process,
+        sync::Arc,
+        time::Duration,
+    },
+    async_proto::Protocol,
+    chrono::{
         TimeDelta,
         prelude::*,
-    }, enum_iterator::all, futures::{
+    },
+    enum_iterator::all,
+    futures::{
         future::{
             self,
             FutureExt as _,
         },
         sink::SinkExt as _,
         stream::Stream,
-    }, iced::{
-        Element, Length, Size, Padding, Subscription, Task, advanced::subscription, clipboard, widget::*, window::{
+    },
+    iced::{
+        Element,
+        Length,
+        Size,
+        Padding,
+        Subscription,
+        Task,
+        advanced::subscription,
+        clipboard,
+        widget::*,
+        window::{
             self,
             icon,
         }
-    }, if_chain::if_chain, ::image::ImageFormat, itertools::Itertools as _, log_lock::{
+    },
+    if_chain::if_chain,
+    ::image::ImageFormat,
+    itertools::Itertools as _,
+    log_lock::{
         Mutex,
         lock,
-    }, multiworld::{
+    },
+    n64flashcart::UsbSerialPort,
+    oauth2::{
+        RefreshToken,
+        TokenResponse as _,
+        reqwest::async_http_client,
+    },
+    once_cell::sync::Lazy,
+    ootr::model::{
+        DungeonReward,
+        Medallion,
+        Stone,
+    },
+    ootr_utils::spoiler::HashIcon,
+    open::that as open,
+    rand::{
+        prelude::*,
+        rng,
+    },
+    rfd::AsyncFileDialog,
+    semver::Version,
+    serenity::utils::MessageBuilder,
+    sysinfo::Pid,
+    tokio::{
+        io::{
+            self,
+            AsyncWriteExt as _,
+        },
+        net::tcp::{
+            OwnedReadHalf,
+            OwnedWriteHalf,
+        },
+        sync::mpsc,
+        time::{
+            Instant,
+            sleep_until,
+        },
+    },
+    tokio_tungstenite::tungstenite,
+    url::Url,
+    wheel::{
+        fs,
+        github::Repo,
+        io::Annotate,
+        traits::IsNetworkError,
+    },
+    multiworld::{
         DurationFormatter,
         Filename,
         HintArea,
@@ -46,58 +126,14 @@ use {
                 ServerMessage,
             },
         },
-    }, n64flashcart::UsbSerialPort,
-    oauth2::{
-        RefreshToken,
-        TokenResponse as _,
-        reqwest::async_http_client,
-    }, once_cell::sync::Lazy, ootr::model::{
-        DungeonReward,
-        Medallion,
-        Stone,
-    }, ootr_utils::spoiler::HashIcon, open::that as open, rand::{
-        prelude::*,
-        rng,
-    }, rfd::AsyncFileDialog, semver::Version, serenity::utils::MessageBuilder, std::{
-        borrow::Cow,
-        cell::RefCell,
-        collections::{
-            BTreeMap,
-            HashMap,
-            HashSet,
+    },
+    crate::{
+        flashcart::FlashcartState,
+        persistent_state::PersistentState,
+        subscriptions::{
+            LoggingSubscription,
+            WsSink,
         },
-        env,
-        fmt,
-        future::Future,
-        io::prelude::*,
-        mem,
-        num::NonZeroU8,
-        path::{
-            Path,
-            PathBuf,
-        },
-        process,
-        sync::Arc,
-        time::Duration,
-    }, sysinfo::Pid, tokio::{
-        io::{
-            self,
-            AsyncWriteExt as _,
-        },
-        net::tcp::{
-            OwnedReadHalf,
-            OwnedWriteHalf,
-        },
-        sync::mpsc,
-        time::{
-            Instant,
-            sleep_until,
-        },
-    }, tokio_tungstenite::tungstenite, url::Url, wheel::{
-        fs,
-        github::Repo,
-        io::Annotate,
-        traits::IsNetworkError,
     },
 };
 #[cfg(unix)] use xdg::BaseDirectories;
@@ -609,8 +645,7 @@ impl FrontendState {
 
     fn is_locked(&self) -> bool {
         match self.kind {
-            Frontend::Dummy | Frontend::EverDrive | Frontend::Pj64V3 => false,
-            Frontend::Flashcart => false,
+            Frontend::Dummy | Frontend::EverDrive | Frontend::Flashcart | Frontend::Pj64V3 => false,
             Frontend::Pj64V4 => false, //TODO pass port from PJ64, consider locked if present
             #[cfg(any(target_os = "linux", target_os = "windows"))] Frontend::BizHawk => self.bizhawk.is_some(),
             #[cfg(not(any(target_os = "linux", target_os = "windows")))] Frontend::BizHawk => unreachable!("no BizHawk support on this platform"),
@@ -649,12 +684,12 @@ impl State {
             },
             everdrive: EverDriveState::default(),
             flashcart: FrontendFlashcartState {
-                state: FlashcartState::INITIALIZE,
+                state: FlashcartState::Initialize,
                 errors: Arc::new(vec![]),
                 device: None,
                 device_list: n64flashcart::list(),
                 device_locked: false,
-            }
+            },
         };
         Self {
             debug_info_copied: HashSet::default(),
@@ -746,12 +781,12 @@ impl State {
                                         cmd.arg("everdrive");
                                         cmd.arg(env::current_exe().at_unknown()?);
                                         cmd.arg(process::id().to_string());
-                                    },
+                                    }
                                     Frontend::Flashcart => {
                                         cmd.arg("flashcart");
                                         cmd.arg(env::current_exe().at_unknown()?);
                                         cmd.arg(process::id().to_string());
-                                    },
+                                    }
                                     Frontend::BizHawk => if let Some(BizHawkState { path, pid, version, port: _ }) = frontend.bizhawk {
                                         cmd.arg("bizhawk");
                                         cmd.arg(process::id().to_string());
@@ -853,30 +888,22 @@ impl State {
                 if let Frontend::EverDrive = self.frontend.kind {
                     self.frontend_writer = None;
                 }
-            },
+            }
             Message::Exit => return iced::exit(),
-            Message::FlashcartCommError(errors) => {
-                self.frontend.flashcart.errors = errors;
-            },
-            Message::FlashcartHandshakeFailed(errors) => {
-                self.frontend.flashcart.errors = errors;
-            },
-            Message::FlashcartHandshakeSuccessful() => {
-                self.frontend.flashcart.errors = Arc::new(vec![]);
-            },
+            Message::FlashcartCommError(errors) => self.frontend.flashcart.errors = errors,
+            Message::FlashcartHandshakeFailed(errors) => self.frontend.flashcart.errors = errors,
+            Message::FlashcartHandshakeSuccessful() => self.frontend.flashcart.errors = Arc::default(),
             Message::FlashcartStateChanged(state) => {
                 self.frontend.flashcart.state = state;
 
                 if let Frontend::Flashcart = self.frontend.kind {
                     match self.frontend.flashcart.state {
-                        FlashcartState::DISCONNECTED{ .. } | FlashcartState::SEARCHING{ .. } => self.frontend_writer = None,
+                        FlashcartState::Disconnected { .. } | FlashcartState::Searching { .. } => self.frontend_writer = None,
                         _ => {}
                     }
                 }
-            },
-            Message::FlashcartLocked => {
-                self.frontend.flashcart.device_locked = true;
             }
+            Message::FlashcartLocked => self.frontend.flashcart.device_locked = true,
             Message::FrontendConnected(inner) => {
                 if let Frontend::EverDrive = self.frontend.kind {
                     self.frontend.everdrive = EverDriveState::Connected;
@@ -1597,27 +1624,28 @@ impl State {
                     col = col.push(PickList::new(
                         self.frontend.flashcart.device_list.clone(),
                         self.frontend.flashcart.device.clone(),
-                        Message::SetFlashcartDevice).padding(Padding {top: 5.0, right: 20.0, bottom: 30.0, left: 10.0}));
+                        Message::SetFlashcartDevice,
+                    ).padding(Padding { top: 5.0, right: 20.0, bottom: 30.0, left: 10.0 }));
                     if self.frontend.flashcart.device_locked {
                         col = col.push("Selected device is currently locked. Restart the app or use another device.");
                     }
                     match &self.frontend.flashcart.state {
-                        FlashcartState::INITIALIZE => col = col.push("Starting flashcart connection"),
-                        FlashcartState::DISCONNECTED{ .. } => col = col.push("Disconnected from flashcart, waiting 5 seconds..."),
-                        FlashcartState::SEARCHING{ .. } => col = col.push("Looking for supported flashcarts"),
-                        FlashcartState::OPENING{ cart_name, .. } => col = col.push(Text::new(format!("Opening flashcart {}", cart_name))),
-                        FlashcartState::CONNECTED{ cart_name, connection_state, .. } => {
-                            col = col.push(Text::new(format!("Connected to flashcart {}", cart_name)));
+                        FlashcartState::Initialize => col = col.push("Starting flashcart connection"),
+                        FlashcartState::Disconnected { .. } => col = col.push("Disconnected from flashcart, waiting 5 seconds..."),
+                        FlashcartState::Searching { .. } => col = col.push("Looking for supported flashcarts"),
+                        FlashcartState::Opening { cart_name, .. } => col = col.push(Text::new(format!("Opening flashcart {cart_name}"))),
+                        FlashcartState::Connected { cart_name, connection_state, .. } => {
+                            col = col.push(Text::new(format!("Connected to flashcart {cart_name}")));
                             col = col.push(match connection_state {
                                 flashcart::CommState::Disconnect => "Lost connection",
                                 flashcart::CommState::WaitForGame => "Waiting for game...",
                                 flashcart::CommState::SendHandshake => "Sending handshake",
                                 flashcart::CommState::Handshake => "Waiting for handshake response",
-                                flashcart::CommState::Ready{ .. } => "Ready",
-                            })
+                                flashcart::CommState::Ready { .. } => "Ready",
+                            });
                         }
                     }
-                },
+                }
                 #[cfg(any(target_os = "linux", target_os = "windows"))] Frontend::BizHawk => if self.frontend.bizhawk.is_some() {
                     col = col
                         .push("Waiting for BizHawk…")

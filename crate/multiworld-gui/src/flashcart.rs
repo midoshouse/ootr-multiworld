@@ -1,34 +1,10 @@
 use {
-    crate::{
-        FrontendWriter,
-        Message,
-        UsbSerialPort,
-    }, arrayref::{
-        array_mut_ref,
-        array_ref
-    }, chrono::prelude::*, enum_iterator::all, futures::{
-        TryStreamExt as _,
-        stream::{
-            self,
-            Stream,
-            StreamExt as _,
-        },
-    }, iced::advanced::subscription::{
-        EventStream,
-        Recipe,
-    }, log_lock::lock, multiworld::{
-        Filename, HintArea, OptHintArea, frontend::{
-            ClientMessage,
-            ServerMessage
-        }
-    }, n64flashcart::{
-        self,
-        DeviceError,
-        ProtocolVer,
-        USBDataType,
-    }, num_traits::FromPrimitive as _, ootr_utils::spoiler::HashIcon, std::{
+    std::{
         any::TypeId,
-        collections::{HashMap, VecDeque},
+        collections::{
+            HashMap,
+            VecDeque,
+        },
         hash::Hash as _,
         io::prelude::*,
         num::NonZeroU8,
@@ -38,18 +14,60 @@ use {
             Duration,
             Instant,
         },
-    }, tokio::{
+    },
+    arrayref::{
+        array_mut_ref,
+        array_ref,
+    },
+    chrono::prelude::*,
+    enum_iterator::all,
+    futures::{
+        TryStreamExt as _,
+        stream::{
+            self,
+            Stream,
+            StreamExt as _,
+        },
+    },
+    iced::advanced::subscription::{
+        EventStream,
+        Recipe,
+    },
+    log_lock::lock,
+    multiworld::{
+        Filename,
+        HintArea,
+        OptHintArea,
+        frontend::{
+            ClientMessage,
+            ServerMessage,
+        }
+    },
+    n64flashcart::{
+        self,
+        DeviceError,
+        ProtocolVer,
+        USBDataType,
+    },
+    num_traits::FromPrimitive as _,
+    ootr_utils::spoiler::HashIcon,
+    tokio::{
         select,
         sync::{
             Mutex,
-            mpsc
+            mpsc,
         },
         task::spawn_blocking,
         time::{
             sleep,
-            timeout
-        }
-    }
+            timeout,
+        },
+    },
+    crate::{
+        FrontendWriter,
+        Message,
+        UsbSerialPort,
+    },
 };
 #[cfg(unix)] use std::ffi::OsString;
 
@@ -135,7 +153,7 @@ pub(crate) struct InGameStruct {
     player_data: HashMap<NonZeroU8, (Filename, u32)>,
     message_queue: VecDeque<(USBDataType, Vec<u8>)>,
     pending_message: Option<Instant>,
-} 
+}
 
 #[derive(Debug, Clone)]
 pub(crate) struct FlashcartCache {
@@ -148,24 +166,30 @@ pub(crate) enum CommState {
     SendHandshake,
     WaitForGame,
     Handshake,
-    Ready{ game_state: Arc<Mutex<InGameStruct>> }
+    Ready {
+        game_state: Arc<Mutex<InGameStruct>>,
+    },
 }
 
 #[derive(Debug, Clone)]
 pub enum FlashcartState {
-    INITIALIZE,
-    DISCONNECTED{ data_cache: FlashcartCache },
-    SEARCHING{ data_cache: FlashcartCache },
-    OPENING{
+    Initialize,
+    Disconnected {
+        data_cache: FlashcartCache,
+    },
+    Searching {
+        data_cache: FlashcartCache,
+    },
+    Opening {
         cart_name: String,
         data_cache: FlashcartCache,
     },
-    CONNECTED{
+    Connected {
         cart_name: String,
         connection_state: CommState,
         data_cache: FlashcartCache,
         disconnect_guard: Arc<FlashcartGuard>,
-    }
+    },
 }
 
 #[derive(Debug)]
@@ -194,9 +218,9 @@ async fn n64_recv() -> Result<(n64flashcart::Header, Vec<u8>), DeviceError> {
                 match header.datatype {
                     USBDataType::INGAME_STATE => dbg_println!("< RECV < Datatype: {:?}, Length: {}", header.datatype, header.length),
                     USBDataType::HEARTBEAT => dbg_println!("< RECV < Heartbeat"),
-                    _ => dbg_println!("< RECV < Datatype: {:?}, Length: {}, data: {:?}", header.datatype, header.length, data)
+                    _ => dbg_println!("< RECV < Datatype: {:?}, Length: {}, data: {data:?}", header.datatype, header.length),
                 };
-                return Ok((header, data));
+                return Ok((header, data))
             }
             Ok(_) => {
                 sleep(Duration::from_millis(1)).await;
@@ -204,31 +228,32 @@ async fn n64_recv() -> Result<(n64flashcart::Header, Vec<u8>), DeviceError> {
             Err(e) => {
                 // Purge read buffer to hopefully prevent errors on future reads
                 match e {
-                    DeviceError::READFAIL |
-                    DeviceError::BADHEADER |
-                    DeviceError::BADPADDING |
-                    DeviceError::BADPACKSIZE |
-                    DeviceError::_64D_BADCMP |
-                    DeviceError::_64D_BADDMA |
-                    DeviceError::SC64_COMMFAIL => {
-                        spawn_blocking(|| n64flashcart::purge()).await.expect("flashcart purge panic");
-                        n64_send(USBDataType::UNRECOVERABLE, vec![0u8; 16]).await?;
-                    }
+                    | DeviceError::READFAIL
+                    | DeviceError::BADHEADER
+                    | DeviceError::BADPADDING
+                    | DeviceError::BADPACKSIZE
+                    | DeviceError::_64D_BADCMP
+                    | DeviceError::_64D_BADDMA
+                    | DeviceError::SC64_COMMFAIL
+                        => {
+                            spawn_blocking(|| n64flashcart::purge()).await.expect("flashcart purge panic");
+                            n64_send(USBDataType::UNRECOVERABLE, vec![0u8; 16]).await?;
+                        }
                     _ => {}
                 }
-                return Err(e);
+                return Err(e)
             }
         };
     }
 }
 
 async fn n64_send(datatype: USBDataType, msg: Vec<u8>) -> Result<(), DeviceError> {
-    dbg_println!("> SEND > Datatype: {:?}, Length: {}, data: {:?}", datatype, msg.len(), msg);
+    dbg_println!("> SEND > Datatype: {datatype:?}, Length: {}, data: {msg:?}", msg.len());
     let header = n64flashcart::Header { datatype: datatype, length: msg.len() };
     let status = spawn_blocking(|| n64flashcart::write(header, msg)).await.expect("flashcart send panic");
     match status {
         DeviceError::OK => Ok(()),
-        _ => Err(status)
+        _ => Err(status),
     }
 }
 
@@ -268,16 +293,16 @@ async fn send_player_data(world: NonZeroU8, name: Filename, progressive_items: u
     buf[0] = world.get();
     *array_mut_ref![buf, 1, 8] = name.0;
     *array_mut_ref![buf, 9, 4] = progressive_items.to_be_bytes();
-    
-    return (USBDataType::PLAYER_NAMES, Vec::from(buf));
+
+    (USBDataType::PLAYER_NAMES, Vec::from(buf))
 }
 
 async fn get_item(queue: &[u16], internal_count: &u16, messages: &mut VecDeque<(USBDataType, Vec<u8>)>) -> bool {
     if let Some(item) = queue.get(usize::from(*internal_count)) {
         messages.push_back(send_item(*item).await);
-        return true;
+        true
     } else {
-        return false;
+        false
     }
 }
 
@@ -288,11 +313,10 @@ async fn send_item(item: u16) -> (USBDataType, Vec<u8>) {
     msg.push(b1);
     msg.push(b2);
 
-    return (USBDataType::SEND_ITEM, msg);
+    (USBDataType::SEND_ITEM, msg)
 }
 
-async fn process_n64_packet(header: n64flashcart::Header, data: Vec<u8>, struc: &mut InGameStruct) -> Result<(Option<InGameState>, Option<Vec<Message>>), DeviceError>
-{
+async fn process_n64_packet(header: n64flashcart::Header, data: Vec<u8>, struc: &mut InGameStruct) -> Result<(Option<InGameState>, Option<Vec<Message>>), DeviceError> {
     match header.datatype {
         USBDataType::HANDSHAKE | USBDataType::RESET => {
             Ok((Some(InGameState::NotKnown), None))
@@ -328,9 +352,9 @@ async fn process_n64_packet(header: n64flashcart::Header, data: Vec<u8>, struc: 
         },
 
         USBDataType::INGAME_STATE => {
-            if let Ok(savedata) = TryInto::<[u8 ; 5200]>::try_into(data) {
+            if let Ok(savedata) = <[u8; 5200]>::try_from(data) {
                 let mut messages = Vec::new();
-                
+
                 let filename = Filename(*array_ref![savedata, 0x024, 8]);
                 if Some(filename) != struc.filename {
                     struc.filename = Some(filename);
@@ -363,7 +387,7 @@ async fn process_n64_packet(header: n64flashcart::Header, data: Vec<u8>, struc: 
                 let kind = u16::from_be_bytes(*array_ref![data_slice, 8, 2]);
                 let target_world = NonZeroU8::new(data_slice[10]).ok_or(DeviceError::FILEREADFAIL)?;
 
-                dbg_println!("Got item {} for world {}", kind, target_world);
+                dbg_println!("Got item {kind} for world {target_world}");
 
                 let message = Message::Plugin(Box::new(ClientMessage::SendItem {
                     key: u64::from_be_bytes(*array_ref![data_slice, 0, 8]),
@@ -429,7 +453,7 @@ async fn process_n64_packet(header: n64flashcart::Header, data: Vec<u8>, struc: 
         },
 
         USBDataType::DUNGEON_REWARDS => {
-            if let Ok(rewarddata) = TryInto::<[u8 ; 18]>::try_into(data) {
+            if let Ok(rewarddata) = <[u8; 18]>::try_from(data) {
                 let [
                     emerald_world,
                     emerald_area,
@@ -448,7 +472,7 @@ async fn process_n64_packet(header: n64flashcart::Header, data: Vec<u8>, struc: 
                     shadow_world,
                     shadow_area,
                     spirit_world,
-                    spirit_area
+                    spirit_area,
                 ] = rewarddata;
                 let message = vec![Message::Plugin(Box::new(ClientMessage::DungeonRewardInfo {
                     emerald: if let (Some(world), Some(area)) = (NonZeroU8::new(emerald_world), OptHintArea::from_u8(emerald_area).and_then(|area| HintArea::try_from(area).ok())) { Some((world, area)) } else { None },
@@ -505,54 +529,50 @@ async fn process_n64_packet(header: n64flashcart::Header, data: Vec<u8>, struc: 
             }
         }
 
-        _ => {
-            Err(DeviceError::SC64_FIRMWAREUNSUPPORTED)
-        }
+        _ => Err(DeviceError::SC64_FIRMWAREUNSUPPORTED),
     }
 }
 
 async fn process_handshake(header: n64flashcart::Header, data: Vec<u8>) -> Result<HandshakeResponse, ConnectError> {
     if header.datatype != USBDataType::HANDSHAKE {
-        return Err(ConnectError::UnknownReplyHeader(header.datatype));
+        return Err(ConnectError::UnknownReplyHeader(header.datatype))
     }
     let data_size = data.len();
     match TryInto::<[u8 ; 16]>::try_into(data) {
-        Ok(value) => {
-            match value {
-                [b'O', b'o', b'T', b'R', PROTOCOL_VERSION, major, minor, patch, branch, supplementary, player_id, hash1, hash2, hash3, hash4, hash5] => {
-                    dbg_println!("Handshake reply received. Repeating protocol version to finalize handshake");
-                    
-                    match send_handshake_response().await {
-                        Ok(_) => {
-                            dbg_println!("Protocol version sent");
+        Ok(value) => match value {
+            [b'O', b'o', b'T', b'R', PROTOCOL_VERSION, major, minor, patch, branch, supplementary, player_id, hash1, hash2, hash3, hash4, hash5] => {
+                dbg_println!("Handshake reply received. Repeating protocol version to finalize handshake");
 
-                            let version = ootr_utils::Version::from_bytes([major, minor, patch, branch, supplementary]).ok_or_else(|| ConnectError::Branch(branch))?;
-                            let player_id = NonZeroU8::new(player_id).ok_or(ConnectError::PlayerId)?;
-                            let file_hash: [HashIcon; 5] = [
-                                all().nth(hash1.into()).ok_or(ConnectError::HashIcon)?,
-                                all().nth(hash2.into()).ok_or(ConnectError::HashIcon)?,
-                                all().nth(hash3.into()).ok_or(ConnectError::HashIcon)?,
-                                all().nth(hash4.into()).ok_or(ConnectError::HashIcon)?,
-                                all().nth(hash5.into()).ok_or(ConnectError::HashIcon)?,
-                            ];
-                            
-                            Ok(HandshakeResponse { version: version, player_id, file_hash })
-                        },
-                        Err(_) => {
-                            dbg_println!("Failed to send protocol version, restarting handshake");
-                            Err(ConnectError::FailedReply)
-                        }
+                match send_handshake_response().await {
+                    Ok(_) => {
+                        dbg_println!("Protocol version sent");
+
+                        let version = ootr_utils::Version::from_bytes([major, minor, patch, branch, supplementary]).ok_or_else(|| ConnectError::Branch(branch))?;
+                        let player_id = NonZeroU8::new(player_id).ok_or(ConnectError::PlayerId)?;
+                        let file_hash: [HashIcon; 5] = [
+                            all().nth(hash1.into()).ok_or(ConnectError::HashIcon)?,
+                            all().nth(hash2.into()).ok_or(ConnectError::HashIcon)?,
+                            all().nth(hash3.into()).ok_or(ConnectError::HashIcon)?,
+                            all().nth(hash4.into()).ok_or(ConnectError::HashIcon)?,
+                            all().nth(hash5.into()).ok_or(ConnectError::HashIcon)?,
+                        ];
+
+                        Ok(HandshakeResponse { version, player_id, file_hash })
+                    },
+                    Err(_) => {
+                        dbg_println!("Failed to send protocol version, restarting handshake");
+                        Err(ConnectError::FailedReply)
                     }
-                },
-                [b'O', b'o', b'T', b'R', other_protocol_version, _, _, _, _, _, _, _, _, _, _, _] => {
-                    dbg_println!("Mismatched communications protocol version, restarting handshake");
-                    Err(ConnectError::Protocol(other_protocol_version))
-                },
-                _ => {
-                    dbg_println!("Invalid handshake reply, restarting handshake");
-                    Err(ConnectError::UnknownReply(value[0..4].try_into().unwrap()))
                 }
-            } 
+            }
+            [b'O', b'o', b'T', b'R', other_protocol_version, _, _, _, _, _, _, _, _, _, _, _] => {
+                dbg_println!("Mismatched communications protocol version, restarting handshake");
+                Err(ConnectError::Protocol(other_protocol_version))
+            }
+            _ => {
+                dbg_println!("Invalid handshake reply, restarting handshake");
+                Err(ConnectError::UnknownReply(value[0..4].try_into().unwrap()))
+            }
         },
         Err(_) => {
             dbg_println!("Invalid handshake length, restarting handshake");
@@ -567,23 +587,17 @@ async fn read(comm_state: &CommState, cache: &FlashcartCache) -> Result<(Option<
         CommState::Disconnect => Some(CommState::Disconnect),
         CommState::WaitForGame => {
             match timeout(Duration::from_secs(10), n64_recv()).await {
-                Ok(read_result) => {
-                    match read_result {
-                        Ok((header, _data)) => {
-                            match header.datatype {
-                                USBDataType::HANDSHAKE | USBDataType::RESET => {
-                                    Some(CommState::SendHandshake)
-                                },
-                                _ => {
-                                    send_reset().await?;
-                                    None
-                                }
-                            }
+                Ok(read_result) => match read_result {
+                    Ok((header, _data)) => match header.datatype {
+                        USBDataType::HANDSHAKE | USBDataType::RESET => Some(CommState::SendHandshake),
+                        _ => {
+                            send_reset().await?;
+                            None
                         }
-                        Err(e) => {
-                            dbg_println!("Read error while waiting for handshake, {}", e.value());
-                            Some(CommState::Disconnect)
-                        }
+                    },
+                    Err(e) => {
+                        dbg_println!("Read error while waiting for handshake, {}", e.value());
+                        Some(CommState::Disconnect)
                     }
                 },
                 Err(_) => {
@@ -596,54 +610,50 @@ async fn read(comm_state: &CommState, cache: &FlashcartCache) -> Result<(Option<
             send_handshake().await?;
             Some(CommState::Handshake)
         },
-        CommState::Handshake => {
-            match timeout(Duration::from_secs(10), n64_recv()).await {
-                Ok(read_result) => {
-                    match read_result {
-                        Ok((header, data)) => {
-                            let mut response = None;
-                            let mut errors = Vec::default();
-                            match process_handshake(header, data).await {
-                                Ok(resp) => response = Some(resp),
-                                Err(e) => errors.push(e),
-                            }
-                            if let Some(HandshakeResponse { version, player_id, file_hash }) = response {
-                                let (tx, rx) = mpsc::channel(1_024);
-
-                                messages.push(Message::FrontendConnected(FrontendWriter::Mpsc(tx)));
-                                messages.push(Message::Plugin(Box::new(ClientMessage::PlayerId(player_id))));
-                                messages.push(Message::Plugin(Box::new(ClientMessage::FileHash(Some(file_hash)))));
-                                messages.push(Message::FlashcartHandshakeSuccessful());
-
-                                let struc = InGameStruct {
-                                    _version: version,
-                                    rx: rx,
-                                    item_queue: Vec::default(),
-                                    ingame_state: InGameState::NotKnown,
-                                    filename: None,
-                                    player_data: cache.player_data.clone(),
-                                    message_queue: VecDeque::default(),
-                                    pending_message: None,
-                                };
-
-                                Some(CommState::Ready{game_state: Arc::new(Mutex::new(struc))})
-                            } else if errors.is_empty() {
-                                None
-                            } else {
-                                messages.push(Message::FlashcartHandshakeFailed(Arc::new(errors)));
-                                Some(CommState::WaitForGame)
-                            }
-                        }
-                        Err(e) => {
-                            dbg_println!("Read error while finalizing for handshake, {}", e.value());
-                            Some(CommState::Disconnect)
-                        }
+        CommState::Handshake => match timeout(Duration::from_secs(10), n64_recv()).await {
+            Ok(read_result) => match read_result {
+                Ok((header, data)) => {
+                    let mut response = None;
+                    let mut errors = Vec::default();
+                    match process_handshake(header, data).await {
+                        Ok(resp) => response = Some(resp),
+                        Err(e) => errors.push(e),
                     }
-                },
-                Err(_) => {
-                    dbg_println!("No message from N64 in 10 seconds");
+                    if let Some(HandshakeResponse { version, player_id, file_hash }) = response {
+                        let (tx, rx) = mpsc::channel(1_024);
+
+                        messages.push(Message::FrontendConnected(FrontendWriter::Mpsc(tx)));
+                        messages.push(Message::Plugin(Box::new(ClientMessage::PlayerId(player_id))));
+                        messages.push(Message::Plugin(Box::new(ClientMessage::FileHash(Some(file_hash)))));
+                        messages.push(Message::FlashcartHandshakeSuccessful());
+
+                        let struc = InGameStruct {
+                            _version: version,
+                            item_queue: Vec::default(),
+                            ingame_state: InGameState::NotKnown,
+                            filename: None,
+                            player_data: cache.player_data.clone(),
+                            message_queue: VecDeque::default(),
+                            pending_message: None,
+                            rx,
+                        };
+
+                        Some(CommState::Ready{ game_state: Arc::new(Mutex::new(struc)) })
+                    } else if errors.is_empty() {
+                        None
+                    } else {
+                        messages.push(Message::FlashcartHandshakeFailed(Arc::new(errors)));
+                        Some(CommState::WaitForGame)
+                    }
+                }
+                Err(e) => {
+                    dbg_println!("Read error while finalizing for handshake, {}", e.value());
                     Some(CommState::Disconnect)
                 }
+            },
+            Err(_) => {
+                dbg_println!("No message from N64 in 10 seconds");
+                Some(CommState::Disconnect)
             }
         },
         CommState::Ready{game_state} => {
@@ -676,57 +686,52 @@ async fn read(comm_state: &CommState, cache: &FlashcartCache) -> Result<(Option<
             }
 
             select! {
-                read_or_timeout = timeout(Duration::from_secs(10), n64_recv()) => {
-                    match read_or_timeout {
-                        Ok(read_result) => {
-                            match read_result {
-                                Ok((header, data)) => {
-                                    let datatype = header.datatype.value();
-                                    match process_n64_packet(header, data, &mut struc).await {
-                                        Ok((state_, messages_)) => {
-                                            if let Some(msg) = messages_ {
-                                                messages.extend(msg);
-                                            }
-                                            if let Some(InGameState::NotKnown) = state_ {
-                                                Some(CommState::WaitForGame)
-                                            } else if let Some(InGameState::Desynced) = state_ {
-                                                Some(CommState::Disconnect)
-                                            } else if let Some(value) = state_ {
-                                                struc.ingame_state = value;
-                                                None
-                                            } else {
-                                                None
-                                            }
-                                        }
-                                        Err(e) => {
-                                            let mut errors = Vec::default();
-                                            match e {
-                                                DeviceError::SC64_FIRMWAREUNSUPPORTED => errors.push(ConnectError::UnknownCommand(datatype)),
-                                                DeviceError::FILEREADFAIL => errors.push(ConnectError::PlayerId),
-                                                _ => errors.push(ConnectError::DeviceError(e))
-                                            }
-                                            dbg_println!("Error processing data from N64, {:?}", e);
-                                            messages.push(Message::FlashcartCommError(Arc::new(errors)));
+                read_or_timeout = timeout(Duration::from_secs(10), n64_recv()) => match read_or_timeout {
+                    Ok(read_result) => match read_result {
+                        Ok((header, data)) => {
+                            let datatype = header.datatype.value();
+                            match process_n64_packet(header, data, &mut struc).await {
+                                Ok((state_, messages_)) => {
+                                    if let Some(msg) = messages_ {
+                                        messages.extend(msg);
+                                    }
+                                    match state_ {
+                                        Some(InGameState::NotKnown) => Some(CommState::WaitForGame),
+                                        Some(InGameState::Desynced) => Some(CommState::Disconnect),
+                                        Some(value) => {
+                                            struc.ingame_state = value;
                                             None
                                         }
+                                        None => None,
                                     }
-                                },
+                                }
                                 Err(e) => {
-                                    dbg_println!("Error receiving from N64, {:?}", e);
-                                    let errors = vec![ConnectError::DeviceError(e)];
+                                    let mut errors = Vec::default();
+                                    match e {
+                                        DeviceError::SC64_FIRMWAREUNSUPPORTED => errors.push(ConnectError::UnknownCommand(datatype)),
+                                        DeviceError::FILEREADFAIL => errors.push(ConnectError::PlayerId),
+                                        _ => errors.push(ConnectError::DeviceError(e)),
+                                    }
+                                    dbg_println!("Error processing data from N64, {e:?}");
                                     messages.push(Message::FlashcartCommError(Arc::new(errors)));
-                                    Some(CommState::Disconnect)
+                                    None
                                 }
                             }
                         },
-                        Err(_) => {
-                            dbg_println!("No message from N64 in 10 seconds");
+                        Err(e) => {
+                            dbg_println!("Error receiving from N64, {e:?}");
+                            let errors = vec![ConnectError::DeviceError(e)];
+                            messages.push(Message::FlashcartCommError(Arc::new(errors)));
                             Some(CommState::Disconnect)
                         }
+                    },
+                    Err(_) => {
+                        dbg_println!("No message from N64 in 10 seconds");
+                        Some(CommState::Disconnect)
                     }
                 },
                 Some(msg) = struc.rx.recv() => {
-                    dbg_println!("Received message from MH, {:?}", msg);
+                    dbg_println!("Received message from MH, {msg:?}");
                     match msg {
                         ServerMessage::ItemQueue(items) => {
                             struc.item_queue = items;
@@ -743,7 +748,7 @@ async fn read(comm_state: &CommState, cache: &FlashcartCache) -> Result<(Option<
                                     }
                                 }
                             }
-                        },
+                        }
                         ServerMessage::GetItem(item) => {
                             struc.item_queue.push(item);
                             let InGameStruct {
@@ -759,7 +764,7 @@ async fn read(comm_state: &CommState, cache: &FlashcartCache) -> Result<(Option<
                                     }
                                 }
                             }
-                        },
+                        }
                         ServerMessage::PlayerName(world, new_name) => {
                             let InGameStruct {
                                 ref mut message_queue,
@@ -769,7 +774,7 @@ async fn read(comm_state: &CommState, cache: &FlashcartCache) -> Result<(Option<
                             let (name, progressive_items) = player_data.entry(world).or_default();
                             *name = new_name;
                             message_queue.push_back(send_player_data(world, *name, *progressive_items).await);
-                        },
+                        }
                         ServerMessage::ProgressiveItems(world, new_progressive_items) => {
                             let InGameStruct {
                                 ref mut message_queue,
@@ -779,7 +784,7 @@ async fn read(comm_state: &CommState, cache: &FlashcartCache) -> Result<(Option<
                             let (name, progressive_items) = player_data.entry(world).or_default();
                             *progressive_items = new_progressive_items;
                             message_queue.push_back(send_player_data(world, *name, *progressive_items).await);
-                        },
+                        }
                     }
                     None
                 }
@@ -799,7 +804,7 @@ impl Recipe for Subscription {
         if let Some(device) = &self.device {
             device.vid.hash(state);
             device.pid.hash(state);
-            device.serial.hash(state); 
+            device.serial.hash(state);
         } else {
             0.hash(state);
         }
@@ -807,71 +812,70 @@ impl Recipe for Subscription {
 
     fn stream(self: Box<Self>, _: EventStream) -> Pin<Box<dyn Stream<Item = Message> + Send>> {
         let log = self.log || DEBUG_LOGGING;
-        stream::try_unfold(FlashcartState::INITIALIZE, move |state| {
+        stream::try_unfold(FlashcartState::Initialize, move |state| {
             let device = self.device.clone();
             async move {
-            let _ = sleep(Duration::from_millis(1)).await;
-            let mut messages: Vec<Message> = Vec::new();
+                sleep(Duration::from_millis(1)).await;
+                let mut messages = Vec::default();
 
-            let new_state = match &state {
-                FlashcartState::INITIALIZE => {
-                    n64flashcart::initialize();
-                    n64flashcart::set_protocol(ProtocolVer::VERSION2);
-                    Some(FlashcartState::SEARCHING{data_cache: FlashcartCache { player_data: HashMap::default() }})
-                },
-                FlashcartState::DISCONNECTED{data_cache} => {
-                    log_println!(log, "Flashcart: waiting 5 seconds before next scan");
-                    let _ = sleep(Duration::from_secs(5)).await;
-                    Some(FlashcartState::SEARCHING{data_cache: data_cache.to_owned()})
-                },
-                FlashcartState::SEARCHING{data_cache} => {
-                    if let Some(attached_device) = device {
-                        let status = n64flashcart::connect(attached_device.vid, attached_device.pid, &attached_device.serial);
-                        if status == DeviceError::CARTFINDFAIL {
-                            n64flashcart::initialize();
-                            n64flashcart::set_protocol(ProtocolVer::VERSION2);
-                            Some(FlashcartState::DISCONNECTED{data_cache: data_cache.to_owned()})
-                        } else if status != DeviceError::OK {
-                            Some(FlashcartState::DISCONNECTED{data_cache: data_cache.to_owned()})
-                        } else {
-                            let cart_name = n64flashcart::cart_type_to_str(n64flashcart::get_cart());
-                            Some(FlashcartState::OPENING{cart_name: cart_name.to_string(), data_cache: data_cache.to_owned()})
-                        }
-                    } else {
-                        None
+                let new_state = match &state {
+                    FlashcartState::Initialize => {
+                        n64flashcart::initialize();
+                        n64flashcart::set_protocol(ProtocolVer::VERSION2);
+                        Some(FlashcartState::Searching { data_cache: FlashcartCache { player_data: HashMap::default() } })
                     }
-                },
-                FlashcartState::OPENING{cart_name, data_cache} => {
-                    if let Some(_) = device {
-                        let status = n64flashcart::open();
-                        if status != DeviceError::OK {
-                            dbg_println!("Failed to open USB connection to flashcart, retrying, error code {}", status.value());
-                            if status == DeviceError::CANTOPEN {
-                                messages.push(Message::FlashcartLocked);
+                    FlashcartState::Disconnected { data_cache } => {
+                        log_println!(log, "Flashcart: waiting 5 seconds before next scan");
+                        sleep(Duration::from_secs(5)).await;
+                        Some(FlashcartState::Searching { data_cache: data_cache.to_owned() })
+                    }
+                    FlashcartState::Searching { data_cache } => {
+                        if let Some(attached_device) = device {
+                            let status = n64flashcart::connect(attached_device.vid, attached_device.pid, &attached_device.serial);
+                            if status == DeviceError::CARTFINDFAIL {
+                                n64flashcart::initialize();
+                                n64flashcart::set_protocol(ProtocolVer::VERSION2);
+                                Some(FlashcartState::Disconnected { data_cache: data_cache.to_owned() })
+                            } else if status != DeviceError::OK {
+                                Some(FlashcartState::Disconnected { data_cache: data_cache.to_owned() })
+                            } else {
+                                let cart_name = n64flashcart::cart_type_to_str(n64flashcart::get_cart());
+                                Some(FlashcartState::Opening { cart_name: cart_name.to_string(), data_cache: data_cache.to_owned() })
                             }
-                            Some(FlashcartState::DISCONNECTED{data_cache: data_cache.to_owned()})
                         } else {
-                            dbg_println!("Flashcart USB connection opened");
-                            Some(FlashcartState::CONNECTED{
-                                cart_name: cart_name.to_owned(),
-                                connection_state: CommState::WaitForGame,
-                                data_cache: data_cache.to_owned(),
-                                disconnect_guard: Arc::new(FlashcartGuard),
-                            })
+                            None
                         }
-                    } else {
-                        Some(FlashcartState::SEARCHING{data_cache: data_cache.to_owned()})
                     }
-                },
-                FlashcartState::CONNECTED{cart_name, connection_state, data_cache, disconnect_guard} => {
-                    if let Some(_) = device {
-                        match read(connection_state, data_cache).await {
-                            Ok((next_state, m)) => {
-                                messages.extend(m);
-                                match connection_state {
-                                    CommState::Ready{game_state} => {
-                                        match next_state {
-                                            Some(ready_state @ CommState::Ready{ .. }) => Some(FlashcartState::CONNECTED{
+                    FlashcartState::Opening { cart_name, data_cache } => {
+                        if let Some(_) = device {
+                            let status = n64flashcart::open();
+                            if status != DeviceError::OK {
+                                dbg_println!("Failed to open USB connection to flashcart, retrying, error code {}", status.value());
+                                if status == DeviceError::CANTOPEN {
+                                    messages.push(Message::FlashcartLocked);
+                                }
+                                Some(FlashcartState::Disconnected { data_cache: data_cache.to_owned() })
+                            } else {
+                                dbg_println!("Flashcart USB connection opened");
+                                Some(FlashcartState::Connected {
+                                    cart_name: cart_name.to_owned(),
+                                    connection_state: CommState::WaitForGame,
+                                    data_cache: data_cache.to_owned(),
+                                    disconnect_guard: Arc::new(FlashcartGuard),
+                                })
+                            }
+                        } else {
+                            Some(FlashcartState::Searching { data_cache: data_cache.to_owned() })
+                        }
+                    }
+                    FlashcartState::Connected { cart_name, connection_state, data_cache, disconnect_guard } => {
+                        if let Some(_) = device {
+                            match read(connection_state, data_cache).await {
+                                Ok((next_state, m)) => {
+                                    messages.extend(m);
+                                    match connection_state {
+                                        CommState::Ready { game_state } => match next_state {
+                                            Some(ready_state @ CommState::Ready { .. }) => Some(FlashcartState::Connected {
                                                 cart_name: cart_name.to_owned(),
                                                 connection_state: ready_state,
                                                 data_cache: data_cache.to_owned(),
@@ -881,58 +885,56 @@ impl Recipe for Subscription {
                                                 let struc = game_state.lock().await;
                                                 let mut new_cache = data_cache.to_owned();
                                                 new_cache.player_data = struc.player_data.clone();
-                                                Some(FlashcartState::DISCONNECTED{data_cache: new_cache})
-                                            },
+                                                Some(FlashcartState::Disconnected { data_cache: new_cache })
+                                            }
                                             Some(new_state) => {
                                                 let struc = game_state.lock().await;
                                                 let mut new_cache = data_cache.to_owned();
                                                 new_cache.player_data = struc.player_data.clone();
-                                                Some(FlashcartState::CONNECTED{
+                                                Some(FlashcartState::Connected {
                                                     cart_name: cart_name.to_owned(),
                                                     connection_state: new_state,
                                                     data_cache: new_cache,
                                                     disconnect_guard: disconnect_guard.to_owned(),
                                                 })
-                                            },
+                                            }
                                             None => None,
-                                        }
-                                    },
-                                    _ => {
-                                        match next_state {
-                                            Some(CommState::Disconnect) => Some(FlashcartState::DISCONNECTED{data_cache: data_cache.to_owned()}),
-                                            Some(new_state) => Some(FlashcartState::CONNECTED{
+                                        },
+                                        _ => match next_state {
+                                            Some(CommState::Disconnect) => Some(FlashcartState::Disconnected { data_cache: data_cache.to_owned() }),
+                                            Some(new_state) => Some(FlashcartState::Connected {
                                                 cart_name: cart_name.to_owned(),
                                                 connection_state: new_state,
                                                 data_cache: data_cache.to_owned(),
                                                 disconnect_guard: disconnect_guard.to_owned(),
                                             }),
                                             None => None,
-                                        }
+                                        },
                                     }
+                                },
+                                Err(e) => {
+                                    messages.push(Message::FlashcartCommError(Arc::new(vec![ConnectError::DeviceError(e)])));
+                                    Some(FlashcartState::Connected {
+                                        cart_name: cart_name.to_owned(),
+                                        connection_state: connection_state.to_owned(),
+                                        data_cache: data_cache.to_owned(),
+                                        disconnect_guard: disconnect_guard.to_owned(),
+                                    })
                                 }
-                            },
-                            Err(e) => {
-                                messages.push(Message::FlashcartCommError(Arc::new(vec![ConnectError::DeviceError(e)])));
-                                Some(FlashcartState::CONNECTED{
-                                    cart_name: cart_name.to_owned(),
-                                    connection_state: connection_state.to_owned(),
-                                    data_cache: data_cache.to_owned(),
-                                    disconnect_guard: disconnect_guard.to_owned(),
-                                })
                             }
+                        } else {
+                            Some(FlashcartState::Searching { data_cache: data_cache.to_owned() })
                         }
-                    } else {
-                        Some(FlashcartState::SEARCHING{data_cache: data_cache.to_owned()})
                     }
+                };
+
+                if let Some(value) = &new_state {
+                    messages.push(Message::FlashcartStateChanged(value.clone()));
                 }
-            };
 
-            if let Some(value) = &new_state {
-                messages.push(Message::FlashcartStateChanged(value.clone()));
+                Ok::<_, ConnectError>(Some((stream::iter(messages).map(Ok::<_, ConnectError>), new_state.unwrap_or(state))))
             }
-
-            Ok::<_, ConnectError>(Some((stream::iter(messages).map(Ok::<_, ConnectError>), new_state.unwrap_or(state))))
-        }}).try_flatten().then(|res| async move {
+        }).try_flatten().then(|res| async move {
             let mut print_debug = DEBUG_LOGGING;
 
             if let Ok(message) = &res {
@@ -944,7 +946,7 @@ impl Recipe for Subscription {
             }
 
             if print_debug {
-                dbg_println!("{:?}", res);
+                dbg_println!("{res:?}");
             }
             res.unwrap_or_else(|e| Message::FrontendSubscriptionError(Arc::new(e.into())))
         }).boxed()

@@ -51,8 +51,8 @@ use {
     tokio_io_timeout::TimeoutStream,
     tokio_serial::{
         SerialPortBuilderExt as _,
-        SerialStream,
         SerialPortType::UsbPort,
+        SerialStream,
     },
     multiworld::{
         Filename,
