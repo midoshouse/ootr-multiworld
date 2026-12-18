@@ -5842,7 +5842,6 @@ dependencies = [
  "oottracker",
  "rand 0.9.5",
  "rand_xoshiro",
- "reqwest 0.13.5",
  "ring",
  "rocket_ws",
  "semver",
