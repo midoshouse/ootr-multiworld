@@ -21,16 +21,16 @@ use {
         HeaderMap,
         HeaderValue,
     },
-    multiworld::github::Repo,
+    wheel::github::Repo,
 };
 
 #[derive(Debug, thiserror::Error)]
 enum Error {
+    #[cfg(unix)] #[error(transparent)] GitHub(#[from] wheel::github::Error),
     #[cfg(unix)] #[error(transparent)] InvalidHeaderValue(#[from] reqwest::header::InvalidHeaderValue),
     #[error(transparent)] Io(#[from] std::io::Error),
     #[cfg(unix)] #[error(transparent)] ParseInt(#[from] std::num::ParseIntError),
     #[cfg(unix)] #[error(transparent)] Reqwest(#[from] reqwest::Error),
-    #[cfg(unix)] #[error(transparent)] Wheel(#[from] wheel::Error),
     #[error("missing environment variable")]
     Env,
     #[cfg(unix)]
@@ -41,7 +41,7 @@ enum Error {
 #[wheel::main]
 async fn main() -> Result<(), Error> {
     println!("cargo::rerun-if-changed=nonexistent.foo"); // check a nonexistent file to make sure build script is always run (see https://github.com/rust-lang/cargo/issues/4213 and https://github.com/rust-lang/cargo/issues/5663)
-    #[cfg(unix)] let _ = rustls::crypto::ring::default_provider().install_default();
+    #[cfg(unix)] let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     if env::var_os("CARGO_CFG_WINDOWS").is_some() {
         WindowsResource::new()
             .set_icon("../../assets/icon.ico")

@@ -14,16 +14,15 @@ use {
     },
     wheel::{
         fs,
-        traits::{
-            AsyncCommandOutputExt as _,
-            IoResultExt as _,
-        },
+        io::Annotate as _,
+        process::AsyncCommandOutputExt as _,
     },
 };
 
 #[derive(Debug, thiserror::Error)]
 enum Error {
-    #[error(transparent)] Wheel(#[from] wheel::Error),
+    #[error(transparent)] Io(#[from] wheel::io::Error),
+    #[error(transparent)] Process(#[from] wheel::process::Error),
     #[error("function `{0}` declared as extern in C# is not defined in Rust")]
     UndefinedCsharpFunction(String),
 }
@@ -72,7 +71,7 @@ async fn main() -> Result<(), Error> {
         match fs::symlink_metadata(target_path).await {
             Ok(metadata) if metadata.is_symlink() || metadata.is_file() => fs::remove_file(target_path).await?,
             Ok(metadata) => panic!("unexpected file type: {metadata:?}"),
-            Err(wheel::Error::Io { inner, .. }) if inner.kind() == io::ErrorKind::NotFound => {}
+            Err(wheel::io::Error { inner, .. }) if inner.kind() == io::ErrorKind::NotFound => {}
             Err(e) => Err(e)?,
         }
         fs::copy(&source_path, target_path).await?;

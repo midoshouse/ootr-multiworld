@@ -32,7 +32,10 @@ use {
             FutureExt as _,
             TryFutureExt as _,
         },
-        stream::TryStreamExt as _,
+        stream::{
+            StreamExt as _,
+            TryStreamExt as _,
+        },
     },
     gres::Task,
     itertools::Itertools as _,
@@ -58,16 +61,17 @@ use {
             self,
             File,
         },
-        traits::AsyncCommandOutputExt as _,
+        github::{
+            Release,
+            Repo,
+        },
+        io::Annotate as _,
+        process::AsyncCommandOutputExt as _,
     },
     multiworld::{
         MacReleaseMessage,
         WaitUntilInactiveMessage,
         frontend,
-        github::{
-            Release,
-            Repo,
-        },
     },
     crate::cli::{
         Cli,
@@ -172,6 +176,7 @@ impl Task<Result<(reqwest::Client, Repo, Version), Error>> for Setup {
             }).await,
             Self::CheckPj64ProtocolVersion(client, repo, local_version) => gres::transpose(async move {
                 let frontend_version = pin!(LinesStream::new(BufReader::new(File::open("assets/ootrmw-pj64.js").await?).lines())
+                    .map(|res| res.at("assets/ootrmw-pj64.js"))
                     .err_into::<Error>()
                     .try_filter_map(|line| async move {
                         let Some((_, frontend_version)) = regex_captures!("^const MW_FRONTEND_PROTO_VERSION = ([0-9]+);$", &line) else { return Ok(None) };
@@ -242,7 +247,7 @@ impl Task<Result<Release, Error>> for CreateRelease {
                         .prefix("ootrmw-release-notes-")
                         .suffix(".md")
                         .tempfile()
-                }).await??;
+                }).await?.at_unknown()?;
                 Ok(Err(Self::EditNotes(repo, client, tx, args, notes_file)))
             }).await,
             Self::EditNotes(repo, client, tx, args, notes_file) => gres::transpose(async move {
@@ -259,13 +264,13 @@ impl Task<Result<Release, Error>> for CreateRelease {
                 } else {
                     unimplemented!("cannot edit release notes")
                 };
-                cmd.arg(notes_file.path()).spawn()?.check(cmd_name).await?; // spawn before checking to avoid capturing stdio
+                cmd.arg(notes_file.path()).spawn().at(cmd_name)?.check(cmd_name).await?; // spawn before checking to avoid capturing stdio
                 Ok(Err(Self::ReadNotes(repo, client, tx, notes_file)))
             }).await,
             Self::ReadNotes(repo, client, tx, mut notes_file) => gres::transpose(async move {
                 let notes = tokio::task::spawn_blocking(move || {
                     let mut buf = String::default();
-                    notes_file.read_to_string(&mut buf)?;
+                    notes_file.read_to_string(&mut buf).at(notes_file.path())?;
                     if buf.is_empty() { return Err(Error::EmptyReleaseNotes) }
                     Ok(buf)
                 }).await??;
@@ -950,10 +955,10 @@ impl Task<Result<(), Error>> for BuildServer {
                 }))
             }).await,
             Self::WaitRestart { start, child: None, .. } => gres::transpose(async move {
-                Ok(Err(if Command::new("ssh").arg("midos.house").arg("systemctl is-active ootrmw").output().await?.status.code() == Some(3) {
+                Ok(Err(if Command::new("ssh").arg("midos.house").arg("systemctl is-active ootrmw").output().await.at_command("ssh")?.status.code() == Some(3) {
                     Self::Stop
                 } else {
-                    let mut child = Command::new("ssh").arg("midos.house").arg("sudo -u mido /usr/local/share/midos-house/bin/ootrmwd prepare-restart --async-proto").stdout(Stdio::piped()).spawn()?;
+                    let mut child = Command::new("ssh").arg("midos.house").arg("sudo -u mido /usr/local/share/midos-house/bin/ootrmwd prepare-restart --async-proto").stdout(Stdio::piped()).spawn().at_command("ssh")?;
                     let stdout = child.stdout.take().expect("stdout was piped");
                     Self::WaitRestart { start, child: Some(child), stdout: Some(stdout), rooms: None, deadline: None }
                 }))
@@ -970,11 +975,11 @@ impl Task<Result<(), Error>> for BuildServer {
             Self::WaitRestart { start, child: Some(child), stdout: None, .. } => gres::transpose(async move {
                 Ok(Err(match child.check("ssh midos.house ootrmwd prepare-restart").await {
                     Ok(_) => Self::Stop,
-                    Err(wheel::Error::CommandExit { output, .. }) if std::str::from_utf8(&output.stderr).is_ok_and(|stderr| stderr.contains("Connection reset")) => {
+                    Err(wheel::process::Error::Exit { output, .. }) if std::str::from_utf8(&output.stderr).is_ok_and(|stderr| stderr.contains("Connection reset")) => {
                         // try again
                         Self::WaitRestart { start, child: None, stdout: None, rooms: None, deadline: None }
                     }
-                    Err(e) => if Command::new("ssh").arg("midos.house").arg("systemctl is-active ootrmw").output().await?.status.code() == Some(3) {
+                    Err(e) => if Command::new("ssh").arg("midos.house").arg("systemctl is-active ootrmw").output().await.at_command("ssh")?.status.code() == Some(3) {
                         // prepare-restart command failed because the multiworld server was stopped
                         Self::Stop
                     } else {
@@ -1066,7 +1071,7 @@ impl Task<Result<(), Error>> for BuildMacOs {
                 Ok(Err(Self::Connect(client, repo, release_tx)))
             }).await,
             Self::Connect(client, repo, release_rx) => gres::transpose(async move {
-                let mut ssh = Command::new("ssh").arg(MACOS_ADDR).arg("/opt/git/github.com/midoshouse/ootr-multiworld/main/target/release/multiworld-release-macos").stdout(Stdio::piped()).spawn()?;
+                let mut ssh = Command::new("ssh").arg(MACOS_ADDR).arg("/opt/git/github.com/midoshouse/ootr-multiworld/main/target/release/multiworld-release-macos").stdout(Stdio::piped()).spawn().at_command("ssh")?;
                 let stdout = ssh.stdout.take().expect("stdout was piped");
                 Ok(Err(Self::Remote(format!("connecting to Mac"), client, repo, release_rx, ssh, stdout)))
             }).await,
@@ -1176,16 +1181,16 @@ enum Error {
     #[error(transparent)] BizHawkVersionCheck(#[from] version::BizHawkError),
     #[error(transparent)] BroadcastRecv(#[from] broadcast::error::RecvError),
     #[error(transparent)] DirLock(#[from] dir_lock::Error),
-    #[error(transparent)] GitHub(#[from] multiworld::github::Error),
+    #[error(transparent)] GitHub(#[from] wheel::github::Error),
     #[error(transparent)] GitHubAppAuth(#[from] github_app_auth::AuthError),
     #[error(transparent)] InvalidHeaderValue(#[from] reqwest::header::InvalidHeaderValue),
-    #[error(transparent)] Io(#[from] io::Error),
+    #[error(transparent)] Io(#[from] wheel::io::Error),
     #[error(transparent)] ParseInt(#[from] std::num::ParseIntError),
+    #[error(transparent)] Process(#[from] wheel::process::Error),
     #[error(transparent)] Read(#[from] ReadError),
     #[error(transparent)] Reqwest(#[from] reqwest::Error),
     #[error(transparent)] SemVer(#[from] semver::Error),
     #[error(transparent)] Task(#[from] tokio::task::JoinError),
-    #[error(transparent)] Wheel(#[from] wheel::Error),
     #[error(transparent)] Zip(#[from] async_zip::error::ZipError),
     #[error("BizHawk is outdated ({local} installed, {latest} available)")]
     BizHawkOutdated {
@@ -1211,9 +1216,9 @@ enum Error {
 }
 
 impl wheel::CustomExit for Error {
-    fn exit(self, cmd_name: &'static str) -> ! {
+    fn exit(self, cmd_name: &'static str) {
         match self {
-            Self::Wheel(wheel::Error::CommandExit { name, output }) => {
+            Self::Process(wheel::process::Error::Exit { name, output }) => {
                 eprintln!("command `{name}` exited with {}", output.status);
                 eprintln!();
                 if let Ok(stdout) = std::str::from_utf8(&output.stdout) {
@@ -1316,7 +1321,7 @@ async fn cli_main(cli: &Cli, args: Args) -> Result<(), Error> {
             }).await?;
             let issues = repo.issues_with_label(&client, &mut token, "status: pending release").await?;
             for issue in &issues {
-                let mut labels = issue.labels.iter().map(|multiworld::github::Label { name }| name.clone()).collect_vec();
+                let mut labels = issue.labels.iter().map(|wheel::github::Label { name }| name.clone()).collect_vec();
                 labels.retain(|label| label != "status: pending release");
                 labels.push(format!("status: released"));
                 issue.set_labels(&client, &mut token, &repo, &labels).await?;
@@ -1329,7 +1334,7 @@ async fn cli_main(cli: &Cli, args: Args) -> Result<(), Error> {
 
 #[wheel::main(custom_exit)]
 async fn main(args: CliArgs) -> Result<(), Error> {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let cli = Cli::new()?;
     let res = cli_main(&cli, Args::from(args)).await;
     drop(cli);

@@ -58,7 +58,6 @@ use {
         types::Json,
     },
     tokio::{
-        io,
         process::Command,
         select,
         sync::{
@@ -73,11 +72,13 @@ use {
             timeout,
         },
     },
-    wheel::traits::{
-        AsyncCommandOutputExt as _,
-        IoResultExt as _,
-        IsNetworkError,
-        ReqwestResponseExt as _,
+    wheel::{
+        io::Annotate as _,
+        process::AsyncCommandOutputExt as _,
+        traits::{
+            IsNetworkError,
+            ReqwestResponseExt as _,
+        },
     },
     multiworld::{
         CREDENTIAL_LEN,
@@ -141,15 +142,22 @@ fn decode_pginterval(PgInterval { months, days, microseconds }: PgInterval) -> R
 enum SessionError {
     #[error(transparent)] AddRoom(#[from] AddRoomError),
     #[error(transparent)] Elapsed(#[from] tokio::time::error::Elapsed),
+    #[error(transparent)] Io(#[from] wheel::io::Error),
     #[error(transparent)] OneshotRecv(#[from] oneshot::error::RecvError),
+    #[error(transparent)] Process(#[from] wheel::process::Error),
+    #[error(transparent)] ProcessStatus(#[from] wheel::process::Error<std::process::ExitStatus>),
     #[error(transparent)] Read(#[from] async_proto::ReadError),
     #[error(transparent)] Reqwest(#[from] reqwest::Error),
+    #[error(transparent)] ResponseJson(#[from] wheel::traits::ResponseJsonError),
+    #[error(transparent)] ResponseStatus(#[from] wheel::traits::ResponseStatusError),
     #[error(transparent)] Ring(#[from] ring::error::Unspecified),
-    #[error(transparent)] Room(#[from] multiworld::RoomError),
     #[error(transparent)] SendAll(#[from] SendAllError),
     #[error(transparent)] Sql(#[from] sqlx::Error),
-    #[error(transparent)] Wheel(#[from] wheel::Error),
     #[error(transparent)] Write(#[from] async_proto::WriteError),
+    #[error("{source}")]
+    Room {
+        source: multiworld::RoomError,
+    },
     #[error("{0}")]
     Server(String),
     #[error("server is shutting down")]
@@ -161,14 +169,18 @@ impl IsNetworkError for SessionError {
         match self {
             Self::AddRoom(_) => false,
             Self::Elapsed(_) => true,
+            Self::Io(e) => e.is_network_error(),
             Self::OneshotRecv(_) => false,
+            Self::Process(e) => e.is_network_error(),
+            Self::ProcessStatus(e) => e.is_network_error(),
             Self::Read(e) => e.is_network_error(),
             Self::Reqwest(e) => e.is_network_error(),
+            Self::ResponseJson(e) => e.is_network_error(),
+            Self::ResponseStatus(e) => e.is_network_error(),
             Self::Ring(_) => false,
-            Self::Room(e) => e.is_network_error(),
+            Self::Room { source } => source.is_network_error(),
             Self::SendAll(e) => e.is_network_error(),
             Self::Sql(_) => false,
-            Self::Wheel(e) => e.is_network_error(),
             Self::Write(e) => e.is_network_error(),
             Self::Server(_) => false,
             Self::Shutdown => false,
@@ -360,7 +372,8 @@ async fn lobby_session<C: ClientKind>(
                             if authorized {
                                 if room.clients.len() >= usize::from(u8::MAX) { error!("this room is full") }
                                 let (end_tx, end_rx) = oneshot::channel();
-                                room.add_client(version.clone(), socket_id, Arc::clone(&writer), end_tx).await?;
+                                room.add_client(version.clone(), socket_id, Arc::clone(&writer), end_tx).await
+                                    .handle_wrong_file_hash::<C>(&writer).await?;
                                 let mut players = Vec::<Player>::default();
                                 let mut num_unassigned_clients = 0;
                                 for client in room.clients.values() {
@@ -481,7 +494,7 @@ async fn lobby_session<C: ClientKind>(
                                     lock!(writer = writer; writer.write(ServerMessage::StructuredError(ServerError::NoMidosHouseAccountDiscord)).await)?; //TODO automatically create
                                 }
                             }
-                            Err(wheel::Error::ResponseStatus { inner, .. }) if inner.status() == Some(reqwest::StatusCode::UNAUTHORIZED) => {
+                            Err(wheel::traits::ResponseStatusError { inner, .. }) if inner.status() == Some(reqwest::StatusCode::UNAUTHORIZED) => {
                                 lock!(writer = writer; writer.write(ServerMessage::StructuredError(ServerError::SessionExpiredDiscord)).await)?;
                             }
                             Err(e) => return Err(e.into()),
@@ -504,7 +517,7 @@ async fn lobby_session<C: ClientKind>(
                                     lock!(writer = writer; writer.write(ServerMessage::StructuredError(ServerError::NoMidosHouseAccountRaceTime)).await)?; //TODO automatically create
                                 }
                             }
-                            Err(wheel::Error::ResponseStatus { inner, .. }) if inner.status() == Some(reqwest::StatusCode::FORBIDDEN) => {
+                            Err(wheel::traits::ResponseStatusError { inner, .. }) if inner.status() == Some(reqwest::StatusCode::FORBIDDEN) => {
                                 lock!(writer = writer; writer.write(ServerMessage::StructuredError(ServerError::SessionExpiredRaceTime)).await)?;
                             }
                             Err(e) => return Err(e.into()),
@@ -612,7 +625,7 @@ impl SessionResultExt for Result<(), multiworld::RoomError> {
             Err(multiworld::RoomError::FileHash { server, client }) => {
                 lock!(writer = writer; writer.write(ServerMessage::WrongFileHash { server, client }).await)?;
             }
-            Err(e) => return Err(e.into()),
+            Err(source) => return Err(SessionError::Room { source }),
         }
         Ok(())
     }
@@ -685,28 +698,33 @@ async fn room_session<C: ClientKind>(
                         Ok(true) => {}
                         Ok(false) => lock!(writer = writer; writer.write(ServerMessage::WorldTaken(id)).await)?,
                         Err(multiworld::RoomError::FileHash { server, client }) => lock!(writer = writer; writer.write(ServerMessage::WrongFileHash { server, client }).await)?,
-                        Err(e) => return Err(e.into()),
+                        Err(source) => return Err(SessionError::Room { source }),
                     },
-                    ClientMessage::ResetPlayerId => lock!(@write room = room; room.unload_player(socket_id).await)?,
-                    ClientMessage::PlayerName(name) => lock!(@write room = room; room.set_player_name(socket_id, name).await)?,
+                    ClientMessage::ResetPlayerId => lock!(@write room = room; room.unload_player(socket_id).await)
+                        .handle_wrong_file_hash::<C>(&writer).await?,
+                    ClientMessage::PlayerName(name) => lock!(@write room = room; room.set_player_name(socket_id, name).await)
+                        .handle_wrong_file_hash::<C>(&writer).await?,
                     ClientMessage::SendItem { key, kind, target_world } => lock!(@write room = room; room.queue_item(socket_id, key, kind, target_world, config.verbose_logging).await)
                         .handle_wrong_file_hash::<C>(&writer).await?,
                     ClientMessage::KickPlayer(id) => lock!(@write room = room; for (&socket_id, client) in &room.clients {
                         if let Some(Player { world, .. }) = client.player {
                             if world == id {
-                                room.remove_client(socket_id, EndRoomSession::ToLobby).await?;
+                                room.remove_client(socket_id, EndRoomSession::ToLobby).await
+                                    .handle_wrong_file_hash::<C>(&writer).await?;
                                 break
                             }
                         }
                     }),
                     ClientMessage::DeleteRoom => {
                         let id = lock!(@write room = room; {
-                            room.delete().await?;
+                            room.delete().await
+                                .handle_wrong_file_hash::<C>(&writer).await?;
                             room.id
                         });
                         rooms.remove(id).await;
                     }
-                    ClientMessage::SaveData(save) => lock!(@write room = room; room.set_save_data(socket_id, save).await)?,
+                    ClientMessage::SaveData(save) => lock!(@write room = room; room.set_save_data(socket_id, save).await)
+                        .handle_wrong_file_hash::<C>(&writer).await?,
                     ClientMessage::SendAll { source_world, spoiler_log } => lock!(@write room = room; room.send_all(source_world, &spoiler_log, logged_in_as_admin).await)
                         .handle_wrong_file_hash::<C>(&writer).await?,
                     ClientMessage::SaveDataError { debug, version } => if version >= multiworld::version() && lock!(@read room = room; !room.allow_send_all || room.tracker_state.is_some()) { // only report for tournament rooms and tracked rooms, as these errors can also be caused by people playing with glitches
@@ -715,8 +733,10 @@ async fn room_session<C: ClientKind>(
                     },
                     ClientMessage::FileHash(hash) => lock!(@write room = room; room.set_file_hash(socket_id, hash).await)
                         .handle_wrong_file_hash::<C>(&writer).await?,
-                    ClientMessage::AutoDeleteDelta(new_delta) => lock!(@write room = room; room.set_autodelete_delta(new_delta).await)?,
-                    ClientMessage::LeaveRoom => lock!(@write room = room; room.remove_client(socket_id, EndRoomSession::ToLobby).await)?,
+                    ClientMessage::AutoDeleteDelta(new_delta) => lock!(@write room = room; room.set_autodelete_delta(new_delta).await)
+                        .handle_wrong_file_hash::<C>(&writer).await?,
+                    ClientMessage::LeaveRoom => lock!(@write room = room; room.remove_client(socket_id, EndRoomSession::ToLobby).await)
+                        .handle_wrong_file_hash::<C>(&writer).await?,
                     ClientMessage::DungeonRewardInfo { reward, world, area } => if let Ok(location) = area.try_into() {
                         lock!(@write room = room; room.add_dungeon_reward_info(socket_id, reward, world, location).await)?;
                     },
@@ -948,8 +968,9 @@ enum Subcommand {}
 enum Error {
     #[error(transparent)] Broadcast(#[from] broadcast::error::RecvError),
     #[error(transparent)] Client(#[from] multiworld::ClientError),
-    #[error(transparent)] Io(#[from] io::Error),
+    #[error(transparent)] Io(#[from] wheel::io::Error),
     #[error(transparent)] PgInterval(#[from] PgIntervalDecodeError),
+    #[error(transparent)] Process(#[from] wheel::process::Error),
     #[error(transparent)] Read(#[from] async_proto::ReadError),
     #[error(transparent)] Reqwest(#[from] reqwest::Error),
     #[error(transparent)] Ring(#[from] ring::error::Unspecified),
@@ -957,7 +978,6 @@ enum Error {
     #[error(transparent)] Room(#[from] multiworld::RoomError),
     #[error(transparent)] Sql(#[from] sqlx::Error),
     #[error(transparent)] Task(#[from] tokio::task::JoinError),
-    #[error(transparent)] Wheel(#[from] wheel::Error),
     #[error(transparent)] Write(#[from] async_proto::WriteError),
     #[cfg(unix)]
     #[error("error while creating room")]
@@ -974,10 +994,10 @@ async fn main(Args { database, port, subcommand }: Args) -> Result<(), Error> {
         let _ = wheel::night_report_sync("/games/zelda/oot/mhmw/error", Some("thread panic"));
         default_panic_hook(info)
     }));
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     if let Some(subcommand) = subcommand {
         #[cfg(unix)] {
-            let mut sock = UnixStream::connect(unix_socket::PATH).await?;
+            let mut sock = UnixStream::connect(unix_socket::PATH).await.at_unknown()?;
             subcommand.write(&mut sock).await?;
             match subcommand {
                 Subcommand::Stop | Subcommand::StopWhenEmpty | Subcommand::WaitUntilEmpty => { u8::read(&mut sock).await?; }
@@ -985,7 +1005,7 @@ async fn main(Args { database, port, subcommand }: Args) -> Result<(), Error> {
                     match WaitUntilInactiveMessage::read(&mut sock).await? {
                         WaitUntilInactiveMessage::Error => return Err(Error::WaitUntilInactive),
                         WaitUntilInactiveMessage::ActiveRooms(rooms) => {
-                            wheel::print_flush!(
+                            wheel::print_flush_async!(
                                 "\r[....] waiting for {} rooms to be inactive (current ETA: {}) ",
                                 rooms.len(),
                                 rooms.values().map(|(inactive_at, _)| inactive_at).max().expect("waiting for 0 rooms").format("%Y-%m-%d %H:%M:%S UTC"),
@@ -1004,14 +1024,14 @@ async fn main(Args { database, port, subcommand }: Args) -> Result<(), Error> {
                         match WaitUntilInactiveMessage::read(&mut sock).await? {
                             WaitUntilInactiveMessage::Error => return Err(Error::WaitUntilInactive),
                             WaitUntilInactiveMessage::ActiveRooms(rooms) => if let Some(deadline) = deadline {
-                                wheel::print_flush!(
+                                wheel::print_flush_async!(
                                     "\r[....] waiting for {} rooms to be inactive (current ETA: {}) or until {} ",
                                     rooms.len(),
                                     rooms.values().map(|(inactive_at, _)| inactive_at).max().expect("waiting for 0 rooms").format("%Y-%m-%d %H:%M:%S UTC"),
                                     deadline.format("%Y-%m-%d %H:%M:%S UTC"),
                                 )?;
                             } else {
-                                wheel::print_flush!(
+                                wheel::print_flush_async!(
                                     "\r[....] waiting for {} rooms to be inactive (current ETA: {}) ",
                                     rooms.len(),
                                     rooms.values().map(|(inactive_at, _)| inactive_at).max().expect("waiting for 0 rooms").format("%Y-%m-%d %H:%M:%S UTC"),
@@ -1030,7 +1050,7 @@ async fn main(Args { database, port, subcommand }: Args) -> Result<(), Error> {
                     loop {
                         let msg = WaitUntilInactiveMessage::read(&mut sock).await.unwrap_or_else(|_| WaitUntilInactiveMessage::Error);
                         msg.write(&mut stdout).await?;
-                        stdout.flush().await?;
+                        stdout.flush().await.at_stdout()?;
                         match msg {
                             WaitUntilInactiveMessage::Inactive => break,
                             WaitUntilInactiveMessage::Error => return Err(Error::WaitUntilInactive),
@@ -1126,7 +1146,10 @@ async fn main(Args { database, port, subcommand }: Args) -> Result<(), Error> {
                 }
                 let now = Utc::now();
                 while let Some(room) = lock!(rooms = cleanup_rooms.0; {
-                    let mut rooms_to_delete = pin!(stream::iter(rooms.list.values()).filter(|room| async { lock!(@read room = room; room.autodelete_at()) <= now }));
+                    let mut rooms_to_delete = pin!(stream::iter(rooms.list.values()).filter(|room| {
+                        let room = (*room).clone();
+                        async move { lock!(@read room = room; room.autodelete_at()) <= now }
+                    }));
                     rooms_to_delete.next().await.cloned()
                 }) {
                     let id = lock!(@write room = room; {

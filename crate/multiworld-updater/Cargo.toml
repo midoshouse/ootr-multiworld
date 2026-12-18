@@ -31,9 +31,9 @@ image = { version = "0.25", default-features = false, features = ["ico"] }
 itertools = "0.14"
 multiworld = { path = "../multiworld" }
 open = "5"
-reqwest = { version = "0.13", default-features = false, features = ["charset", "gzip", "http2", "rustls-no-provider", "stream", "system-proxy", "zstd"] }
+reqwest = { version = "0.13", default-features = false, features = ["charset", "gzip", "http2", "rustls", "stream", "system-proxy", "zstd"] }
 runas = "1.2"
-rustls = { version = "0.23", default-features = false, features = ["ring"] }
+rustls = "0.23"
 semver = "1"
 serenity = { version = "0.12", default-features = false, features = ["utils"] }
 sysinfo = { version = "0.37", default-features = false, features = ["system"] }
@@ -42,7 +42,7 @@ thiserror = "2"
 tokio = { version = "1", features = ["fs", "parking_lot", "time"] }
 tokio-util = { version = "0.7", features = ["io"] }
 url = "2"
-wheel = { git = "https://github.com/fenhl/wheel", features = ["gui", "reqwest"] }
+wheel = { git = "https://github.com/fenhl/wheel", features = ["github", "gui", "reqwest"] }
 
 [target.'cfg(unix)'.dependencies]
 xdg = "3"
@@ -53,4 +53,4 @@ windows = { version = "0.61", features = ["Win32_Storage_FileSystem"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 async-compression = { version = "0.4", features = ["gzip", "tokio"] }
-astral-tokio-tar = "0.5.6"
+astral-tokio-tar = "0.6"

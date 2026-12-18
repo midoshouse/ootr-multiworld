@@ -16,7 +16,8 @@ use {
     futures::{
         future::{
             self,
-            TryFutureExt,
+            FutureExt as _,
+            TryFutureExt as _,
         },
         stream::{
             self,
@@ -49,6 +50,7 @@ use {
     },
     tokio_tungstenite::tungstenite,
     url::Url,
+    wheel::io::Annotate as _,
     multiworld::{
         frontend::{
             self,
@@ -111,7 +113,7 @@ impl Recipe for Connection {
     fn stream(self: Box<Self>, _: EventStream) -> Pin<Box<dyn Stream<Item = Message> + Send>> {
         let frontend = self.frontend;
         let log = self.log;
-        stream::once(TcpStream::connect((Ipv4Addr::LOCALHOST, self.port)).err_into())
+        stream::once(TcpStream::connect((Ipv4Addr::LOCALHOST, self.port)).map(|res| res.at_unknown()).err_into())
             .and_then(move |mut tcp_stream| async move {
                 frontend::PROTOCOL_VERSION.write(&mut tcp_stream).await?;
                 let client_version = u8::read(&mut tcp_stream).await?;
@@ -151,9 +153,9 @@ impl Recipe for Listener {
     fn stream(self: Box<Self>, _: EventStream) -> Pin<Box<dyn Stream<Item = Message> + Send>> {
         let frontend = self.frontend;
         let log = self.log;
-        stream::once(TcpListener::bind((Ipv4Addr::LOCALHOST, frontend::PORT)))
+        stream::once(TcpListener::bind((Ipv4Addr::LOCALHOST, frontend::PORT)).map(|res| res.at_unknown()).err_into::<Error>())
             .and_then(move |listener| future::ok(stream::try_unfold(listener, move |listener| async move {
-                let (mut tcp_stream, _) = listener.accept().await?;
+                let (mut tcp_stream, _) = listener.accept().await.at_unknown()?;
                 frontend::PROTOCOL_VERSION.write(&mut tcp_stream).await?;
                 let client_version = u8::read(&mut tcp_stream).await?;
                 if client_version != frontend::PROTOCOL_VERSION {
@@ -209,7 +211,7 @@ impl Recipe for Client {
                                 let (stream, msg) = res??;
                                 break Some((Message::Server(msg), (stream, sink, interval)))
                             },
-                            _ = interval.tick() => lock!(sink = sink; ws::ClientMessage::Ping.write_ws024(&mut *sink).await)?,
+                            _ = interval.tick() => lock!(sink = sink; ws::ClientMessage::Ping.write_ws030(&mut *sink).await)?,
                         }
                     })
                 }))

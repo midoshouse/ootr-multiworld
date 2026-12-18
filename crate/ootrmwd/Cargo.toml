@@ -5,6 +5,9 @@ authors.workspace = true
 edition.workspace = true
 repository.workspace = true
 
+[lints]
+workspace = true
+
 [features]
 require-user-agent-salt = ["multiworld/require-user-agent-salt"]
 
@@ -21,20 +24,20 @@ log-lock = { git = "https://github.com/fenhl/log-lock" }
 multiworld = { path = "../multiworld", features = ["sqlx"] }
 multiworld-derive = { path = "../multiworld-derive" }
 rand = "0.9"
-reqwest = { version = "0.13", default-features = false, features = ["charset", "gzip", "hickory-dns", "http2", "rustls-no-provider", "system-proxy", "zstd"] }
+reqwest = { version = "0.13", default-features = false, features = ["charset", "gzip", "hickory-dns", "http2", "rustls", "system-proxy", "zstd"] }
 ring = { version = "0.17", features = ["std"] }
-rocket = "0.5"
+rocket = { git = "https://github.com/fenhl/Rocket", branch = "forms" }
 rocket-util = { git = "https://github.com/fenhl/rocket-util" }
-rocket_ws = "0.1"
-rustls = { version = "0.23", default-features = false, features = ["ring"] }
+rocket_ws = { git = "https://github.com/fenhl/Rocket", branch = "forms" }
+rustls = "0.23"
 semver = "1.0.22"
 serde = { version = "1", features = ["derive"] }
 serenity = { version = "0.12", default-features = false, features = ["model", "rustls_backend"] }
 sqlx = { version = "0.8", default-features = false, features = ["chrono", "json", "postgres", "runtime-tokio-rustls"] }
 thiserror = "2"
 tokio = { version = "1", features = ["io-std", "io-util", "macros", "net", "parking_lot", "process", "rt-multi-thread", "sync", "time"] }
-tokio-tungstenite = "0.21" # waiting for https://github.com/rwf2/Rocket/pull/2823
-wheel = { git = "https://github.com/fenhl/wheel", features = ["reqwest", "rocket", "serde_json"] }
+tokio-tungstenite = "0.30"
+wheel = { git = "https://github.com/fenhl/wheel", features = ["night", "reqwest", "rocket", "serde_json"] }
 
 [target.'cfg(unix)'.dependencies]
 either = "1"

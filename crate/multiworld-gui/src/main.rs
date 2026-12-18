@@ -39,7 +39,6 @@ use {
             self,
             Kind as Frontend,
         },
-        github::Repo,
         ws::{
             ServerError,
             latest::{
@@ -96,6 +95,8 @@ use {
         },
     }, tokio_tungstenite::tungstenite, url::Url, wheel::{
         fs,
+        github::Repo,
+        io::Annotate,
         traits::IsNetworkError,
     },
 };
@@ -150,7 +151,7 @@ struct LoggingStream<R> {
 
 impl<R: Stream<Item = Result<tungstenite::Message, tungstenite::Error>> + Unpin + Send> LoggingStream<R> {
     async fn read_owned(mut self) -> Result<(Self, ServerMessage), async_proto::ReadError> {
-        let msg = ServerMessage::read_ws024(&mut self.inner).await?;
+        let msg = ServerMessage::read_ws030(&mut self.inner).await?;
         if self.log {
             lock!(log = LOG; writeln!(&*log, "{} {}: {msg:?}", Utc::now().format("%Y-%m-%d %H:%M:%S"), self.context)).map_err(|e| async_proto::ReadError {
                 context: async_proto::ErrorContext::Custom(format!("multiworld-gui::LoggingStream::read_owned")),
@@ -203,7 +204,7 @@ impl LoggingSink {
                 kind: e.into(),
             })?;
         }
-        lock!(inner = self.inner; msg.write_ws024(&mut *inner).await)
+        lock!(inner = self.inner; msg.write_ws030(&mut *inner).await)
     }
 }
 
@@ -244,25 +245,25 @@ fn hash_icon(icon: HashIcon) -> Element<'static, Message> {
     }
 }
 
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug, thiserror::Error, IsNetworkError)]
 enum Error {
     #[error(transparent)] Client(#[from] multiworld::ClientError),
-    #[error(transparent)] Config(#[from] multiworld::config::Error),
-    #[error(transparent)] Elapsed(#[from] tokio::time::error::Elapsed),
-    #[error(transparent)] EverDrive(#[from] everdrive::Error),
-    #[error(transparent)] Flashcart(#[from] flashcart::ConnectError),
-    #[error(transparent)] Http(#[from] tungstenite::http::Error),
-    #[error(transparent)] InvalidUri(#[from] tungstenite::http::uri::InvalidUri),
-    #[error(transparent)] Io(#[from] io::Error),
-    #[error(transparent)] Json(#[from] serde_json::Error),
-    #[error(transparent)] MpscFrontendSend(#[from] mpsc::error::SendError<frontend::ServerMessage>),
-    #[error(transparent)] PersistentState(#[from] persistent_state::Error),
+    #[error(transparent)] #[is_network_error = false] Config(#[from] multiworld::config::Error),
+    #[error(transparent)] #[is_network_error = true] Elapsed(#[from] tokio::time::error::Elapsed),
+    #[error(transparent)] #[is_network_error = false] EverDrive(#[from] everdrive::Error),
+    #[error(transparent)] #[is_network_error = false] Flashcart(#[from] flashcart::ConnectError),
+    #[error(transparent)] GitHub(#[from] wheel::github::Error),
+    #[error(transparent)] #[is_network_error = false] Http(#[from] tungstenite::http::Error),
+    #[error(transparent)] #[is_network_error = false] InvalidUri(#[from] tungstenite::http::uri::InvalidUri),
+    #[error(transparent)] Io(#[from] wheel::io::Error),
+    #[error(transparent)] #[is_network_error = false] Json(#[from] serde_json::Error),
+    #[error(transparent)] #[is_network_error = false] MpscFrontendSend(#[from] mpsc::error::SendError<frontend::ServerMessage>),
+    #[error(transparent)] #[is_network_error = false] PersistentState(#[from] persistent_state::Error),
     #[error(transparent)] Read(#[from] async_proto::ReadError),
     #[error(transparent)] Reqwest(#[from] reqwest::Error),
-    #[error(transparent)] Semver(#[from] semver::Error),
-    #[error(transparent)] Url(#[from] url::ParseError),
+    #[error(transparent)] #[is_network_error = false] Semver(#[from] semver::Error),
+    #[error(transparent)] #[is_network_error = false] Url(#[from] url::ParseError),
     #[error(transparent)] WebSocket(#[from] tungstenite::Error),
-    #[error(transparent)] Wheel(#[from] wheel::Error),
     #[error(transparent)] Write(#[from] async_proto::WriteError),
     #[cfg(windows)]
     #[error("user folder not found")]
@@ -272,27 +273,11 @@ enum Error {
     #[error("Failed to open Project64, make sure your script path is valid by following the instructions defined in step 11 to 16 at:\nhttps://github.com/midoshouse/ootr-multiworld/blob/main/assets/doc/manual-install.md#for-project64\nor try to re-install Mido's House Multiworld using the installer")]
     Pj64LaunchFailed(#[source] io::Error),
     #[error("protocol version mismatch: {frontend} plugin is version {version} but we're version {}", frontend::PROTOCOL_VERSION)]
+    #[is_network_error = false]
     VersionMismatch {
         frontend: Frontend,
         version: u8,
     },
-}
-
-impl IsNetworkError for Error {
-    fn is_network_error(&self) -> bool {
-        match self {
-            Self::Elapsed(_) => true,
-            Self::Config(_) | Self::EverDrive(_) | Self::Flashcart(_) | Self::Http(_) | Self::InvalidUri(_) | Self::Json(_) | Self::MpscFrontendSend(_) | Self::PersistentState(_) | Self::Semver(_) | Self::Url(_) | Self::InvalidPj64ScriptPath | Self::VersionMismatch { .. } => false,
-            Self::Client(e) => e.is_network_error(),
-            Self::Io(e) | Self::Pj64LaunchFailed(e) => e.is_network_error(),
-            Self::Read(e) => e.is_network_error(),
-            Self::Reqwest(e) => e.is_network_error(),
-            Self::WebSocket(e) => e.is_network_error(),
-            Self::Wheel(e) => e.is_network_error(),
-            Self::Write(e) => e.is_network_error(),
-            #[cfg(windows)] Self::MissingHomeDir => false,
-        }
-    }
 }
 
 #[derive(Debug, Clone)]
@@ -739,7 +724,7 @@ impl State {
                             #[cfg(any(target_os = "linux", target_os = "windows"))] {
                                 let updater_path = {
                                     #[cfg(unix)] {
-                                        BaseDirectories::new().place_cache_file("midos-house/multiworld-updater")?
+                                        BaseDirectories::new().place_cache_file("midos-house/multiworld-updater").at_unknown()?
                                     }
                                     #[cfg(windows)] {
                                         let project_dirs = ProjectDirs::from("net", "Fenhl", "OoTR Multiworld").ok_or(Error::MissingHomeDir)?;
@@ -754,17 +739,17 @@ impl State {
                                 #[cfg(all(target_arch = "x86_64", target_os = "windows", not(debug_assertions)))] let updater_data = include_bytes!("../../../target/release/multiworld-updater.exe");
                                 fs::write(&updater_path, updater_data).await?;
                                 #[cfg(unix)] fs::set_permissions(&updater_path, fs::Permissions::from_mode(0o755)).await?;
-                                let mut cmd = process::Command::new(updater_path);
+                                let mut cmd = process::Command::new(&updater_path);
                                 match frontend.kind {
                                     Frontend::Dummy => return Ok(Message::UpToDate),
                                     Frontend::EverDrive => {
                                         cmd.arg("everdrive");
-                                        cmd.arg(env::current_exe()?);
+                                        cmd.arg(env::current_exe().at_unknown()?);
                                         cmd.arg(process::id().to_string());
                                     },
                                     Frontend::Flashcart => {
                                         cmd.arg("flashcart");
-                                        cmd.arg(env::current_exe()?);
+                                        cmd.arg(env::current_exe().at_unknown()?);
                                         cmd.arg(process::id().to_string());
                                     },
                                     Frontend::BizHawk => if let Some(BizHawkState { path, pid, version, port: _ }) = frontend.bizhawk {
@@ -778,11 +763,11 @@ impl State {
                                     },
                                     Frontend::Pj64V3 | Frontend::Pj64V4 => {
                                         cmd.arg("pj64");
-                                        cmd.arg(env::current_exe()?);
+                                        cmd.arg(env::current_exe().at_unknown()?);
                                         cmd.arg(process::id().to_string());
                                     }
                                 }
-                                let _ = cmd.spawn()?;
+                                let _ = cmd.spawn().at_command(updater_path.display().to_string())?;
                                 return Ok(Message::Exit)
                             }
                             #[cfg(target_os = "macos")] {
@@ -801,7 +786,7 @@ impl State {
                 return cmd(async move {
                     if let Some(frontend_writer) = frontend_writer {
                         if let FrontendWriter::Tcp(writer) = frontend_writer.inner {
-                            lock!(writer = writer; writer.shutdown().await)?;
+                            lock!(writer = writer; writer.shutdown().await).at_unknown()?;
                         }
                     }
                     if let Some(server_writer) = server_writer {
@@ -832,13 +817,13 @@ impl State {
                 login::Provider::Discord => "https://midos.house/login/discord",
                 login::Provider::RaceTime => "https://midos.house/login/racetime",
             }) {
-                return cmd(future::err(e.into()))
+                return cmd(future::err(Error::Io(wheel::io::Error { inner: e, context: wheel::io::ErrorContext::Unknown })))
             },
             Message::DiscordChannel => if let Err(e) = open("https://discord.com/channels/274180765816848384/476723801032491008") {
-                return cmd(future::err(e.into()))
+                return cmd(future::err(Error::Io(wheel::io::Error { inner: e, context: wheel::io::ErrorContext::Unknown })))
             },
             Message::DiscordInvite => if let Err(e) = open("https://discord.gg/BGRrKKn") {
-                return cmd(future::err(e.into()))
+                return cmd(future::err(Error::Io(wheel::io::Error { inner: e, context: wheel::io::ErrorContext::Unknown })))
             },
             Message::DismissConflictingItemKinds => if let SessionState::Room { ref mut conflicting_item_kinds, .. } = self.server_connection {
                 *conflicting_item_kinds = false;
@@ -1001,14 +986,14 @@ impl State {
                 };
                 issue_url.query_pairs_mut().append_pair("body", &self.error_to_markdown(update));
                 if let Err(e) = open(issue_url.to_string()) {
-                    return cmd(future::err(e.into()))
+                    return cmd(future::err(Error::Io(wheel::io::Error { inner: e, context: wheel::io::ErrorContext::Unknown })))
                 }
             }
             Message::Nop => {}
             Message::OpenLoginPage(url) => {
                 self.last_login_url = Some(url.clone());
                 return cmd(async move {
-                    open(url.to_string())?; //TODO async
+                    open(url.to_string()).at_unknown()?; //TODO async
                     Ok(Message::Nop)
                 })
             }
@@ -1487,14 +1472,14 @@ impl State {
             Message::SetSendAllPath(new_path) => self.send_all_path = new_path,
             Message::SetSendAllWorld(new_world) => self.send_all_world = new_world,
             Message::ShowConflictingItemKindsIssue => if let Err(e) = open("https://github.com/midoshouse/ootr-multiworld/issues/43") {
-                return cmd(future::err(e.into()))
+                return cmd(future::err(Error::Io(wheel::io::Error { inner: e, context: wheel::io::ErrorContext::Unknown })))
             },
             Message::ShowLoggingInstructions => if let Err(e) = open({
                 #[cfg(target_os = "windows")] { "https://github.com/midoshouse/ootr-multiworld/blob/main/assets/doc/logging-windows.md" }
                 #[cfg(target_os = "linux")] { "https://github.com/midoshouse/ootr-multiworld/blob/main/assets/doc/logging-linux.md" }
                 #[cfg(not(any(target_os = "windows", target_os = "linux")))] { "https://github.com/midoshouse/ootr-multiworld/blob/main/assets/doc/logging.md" }
             }) {
-                return cmd(future::err(e.into()))
+                return cmd(future::err(Error::Io(wheel::io::Error { inner: e, context: wheel::io::ErrorContext::Unknown })))
             },
             Message::LaunchProject64 => {
                 let emulator_path = self.pj64_script_path.as_ref().expect("emulator path must be set for Project64 version 3");
@@ -1528,7 +1513,7 @@ impl State {
             error_view("An error occurred while trying to sign in:", e, false, self.debug_info_copied.contains(&false)) //TODO button to reset error state
         } else if let Some(ref e) = self.frontend_subscription_error {
             if let Error::Io(ref e) = **e {
-                if e.kind() == io::ErrorKind::AddrInUse {
+                if e.inner.kind() == io::ErrorKind::AddrInUse {
                     Column::new()
                         .push(Text::new("Connection Busy").size(24))
                         .push(Text::new(format!("Could not connect to {} because the connection is already in use. Maybe you still have another instance of this app open?", self.frontend.kind)))
@@ -2192,7 +2177,7 @@ struct CliArgs {
 fn main(CliArgs { frontend }: CliArgs) -> iced::Result {
     fn theme(_: &State) -> Option<Theme> { wheel::gui::theme() }
 
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     // RefCell as workaround for https://github.com/iced-rs/iced/issues/3080
     let (icon, icon_error) = match icon::from_file_data(include_bytes!("../../../assets/icon.ico"), Some(ImageFormat::Ico)) {
         Ok(icon) => (Some(icon), RefCell::new(None)),

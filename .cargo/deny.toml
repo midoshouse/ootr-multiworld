@@ -10,5 +10,6 @@ unmaintained = "none"
 [bans]
 multiple-versions = "allow"
 deny = [
-    { crate = "aws-lc-rs", reason = "fails to compile in release builds", use-instead = "ring" },
+    { crate = "chrono-tz", reason = "ships outdated timezone database", use-instead = "jiff" },
+    #{ crate = "ring", reason = "no support for post-quantum algorithms", use-instead = "aws-lc-rs" }, #TODO
 ]

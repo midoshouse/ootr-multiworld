@@ -106,8 +106,8 @@ macro_rules! supported_version {
                 let writer = Arc::new(Mutex::new(VersionedWriter { inner: sink, version: Version::$variant }));
                 match client_session(&rng, db_pool.clone(), http_client, rooms, session_id, version.clone(), VersionedReader { inner: stream, version: Version::$variant }, Arc::clone(&writer), shutdown, maintenance).await {
                     Ok(()) => {}
-                    Err(SessionError::Read(async_proto::ReadError { kind: async_proto::ReadErrorKind::MessageKind021(tungstenite::Message::Close(_)), .. })) => {} // client disconnected normally
-                    Err(SessionError::Read(async_proto::ReadError { kind: async_proto::ReadErrorKind::Tungstenite021(tungstenite::Error::Protocol(tungstenite::error::ProtocolError::ResetWithoutClosingHandshake)), .. })) => {} // this happens when a player force quits their multiworld app (or normally quits on macOS, see https://github.com/iced-rs/iced/issues/1941)
+                    Err(SessionError::Read(async_proto::ReadError { kind: async_proto::ReadErrorKind::MessageKind030(tungstenite::Message::Close(_)), .. })) => {} // client disconnected normally
+                    Err(SessionError::Read(async_proto::ReadError { kind: async_proto::ReadErrorKind::Tungstenite030(tungstenite::Error::Protocol(tungstenite::error::ProtocolError::ResetWithoutClosingHandshake)), .. })) => {} // this happens when a player force quits their multiworld app (or normally quits on macOS, see https://github.com/iced-rs/iced/issues/1941)
                     Err(SessionError::Elapsed(_)) => {} // client not responding
                     Err(SessionError::Shutdown) => {} // server shutting down
                     Err(SessionError::Server(msg)) => {
@@ -193,8 +193,32 @@ async fn not_found() -> RawHtml<String> {
     }
 }
 
+#[rocket::catch(410)]
+async fn gone() -> RawHtml<String> {
+    html! {
+        : Doctype;
+        html {
+            head {
+                meta(charset = "utf-8");
+                meta(name = "viewport", content = "width=device-width, initial-scale=1, shrink-to-fit=no");
+                title : "Gone — Mido's House Multiworld";
+                link(rel = "icon", sizes = "1024x1024", type = "image/png", href = uri!("https://midos.house/static/mw.png").to_string());
+                link(rel = "stylesheet", href = uri!("https://midos.house/static/common.css").to_string());
+            }
+            body {
+                h1 : "Error 410: Gone";
+                p {
+                    : "This version of Mido's House Multiworld is no longer supported. Please update to the latest version. If the in-app updater doesn't work, you can update by ";
+                    a(href = "https://midos.house/mw") : "installing the latest version";
+                    : " (no need to uninstall the old version first).";
+                }
+            }
+        }
+    }
+}
+
 #[rocket::catch(500)]
-async fn internal_server_error() -> Result<RawHtml<String>, rocket_util::Error<wheel::Error>> {
+async fn internal_server_error() -> Result<RawHtml<String>, rocket_util::Error<wheel::process::Error>> {
     wheel::night_report("/games/zelda/oot/mhmw/error", Some("internal server error")).await?;
     Ok(html! {
         : Doctype;
@@ -215,7 +239,7 @@ async fn internal_server_error() -> Result<RawHtml<String>, rocket_util::Error<w
 }
 
 #[rocket::catch(default)]
-async fn fallback_catcher(status: Status, _: &Request<'_>) -> Result<RawHtml<String>, rocket_util::Error<wheel::Error>> {
+async fn fallback_catcher(status: Status, _: &Request<'_>) -> Result<RawHtml<String>, rocket_util::Error<wheel::process::Error>> {
     wheel::night_report("/games/zelda/oot/mhmw/error", Some(&format!("responding with unexpected HTTP status code: {} {}", status.code, status.reason_lossy()))).await?;
     Ok(html! {
         : Doctype;
@@ -244,17 +268,17 @@ async fn fallback_catcher(status: Status, _: &Request<'_>) -> Result<RawHtml<Str
 }
 
 pub(crate) async fn rocket(db_pool: PgPool, http_client: reqwest::Client, rng: Arc<SystemRandom>, port: u16, rooms: Rooms<WebSocket>, maintenance: Arc<watch::Sender<Option<(DateTime<Utc>, Duration)>>>) -> Result<Rocket<rocket::Ignite>, crate::Error> {
-    Ok(rocket::custom(rocket::Config {
-        log_level: rocket::config::LogLevel::Critical,
-        port,
+    Ok(rocket::custom(rocket::Config::figment().merge(rocket::Config {
+        log_level: Some(rocket::config::Level::ERROR),
         ..rocket::Config::default()
-    })
+    }).merge(("port", port))) //TODO report issue for lack of typed interface to set port, see https://github.com/rwf2/Rocket/commit/fd294049c784cb52680a423616fadc29d57fa25b
     .mount("/", multiworld_derive::routes![
         index,
         // WebSocket routes added automatically
     ])
     .register("/", rocket::catchers![
         not_found,
+        gone,
         internal_server_error,
         fallback_catcher,
     ])

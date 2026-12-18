@@ -14,14 +14,14 @@ use std::path::{
     },
     itertools::Itertools as _,
     tokio::io,
-    wheel::traits::IoResultExt as _,
+    wheel::io::Annotate as _,
     windows::{
         Win32::Storage::FileSystem::GetFullPathNameW,
         core::PCWSTR,
     },
 };
 
-pub(crate) async fn absolute_path(path: impl AsRef<Path>) -> wheel::Result<PathBuf> {
+pub(crate) async fn absolute_path(path: impl AsRef<Path>) -> wheel::io::Result<PathBuf> {
     let path = path.as_ref();
     #[cfg(unix)] {
         fs::canonicalize(path).await

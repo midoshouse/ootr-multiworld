@@ -51,16 +51,17 @@ use {
     url::Url,
     wheel::{
         fs,
-        io_error_from_reqwest,
-        traits::{
-            AsyncCommandOutputExt as _,
-            IoResultExt as _,
+        github::Repo,
+        io::{
+            Annotate as _,
+            ResultExt as _,
         },
+        io_error_from_reqwest,
+        process::AsyncCommandOutputExt as _,
     },
     multiworld::{
         config::Config,
         frontend::Kind as Emulator, //TODO rename to Frontend?
-        github::Repo,
     },
 };
 #[cfg(target_os = "linux")] use {
@@ -81,7 +82,7 @@ use {
     mslnk::ShellLink,
     tokio::io::AsyncWriteExt as _,
     tokio_util::io::StreamReader,
-    wheel::traits::SyncCommandOutputExt as _,
+    wheel::process::SyncCommandOutputExt as _,
 };
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))] const BIZHAWK_PLATFORM_SUFFIX: &str = "-linux-x64.tar.gz";
@@ -90,15 +91,17 @@ use {
 #[derive(Debug, thiserror::Error)]
 enum Error {
     #[error(transparent)] Config(#[from] multiworld::config::Error),
+    #[error(transparent)] GitHub(#[from] wheel::github::Error),
     #[error(transparent)] Icon(#[from] icon::Error),
     #[error(transparent)] IniDe(#[from] serde_ini::de::Error),
     #[error(transparent)] IniSer(#[from] serde_ini::ser::Error),
-    #[error(transparent)] Io(#[from] io::Error),
+    #[error(transparent)] Io(#[from] wheel::io::Error),
     #[cfg(target_os = "windows")] #[error(transparent)] Lnk(#[from] mslnk::MSLinkError),
+    #[error(transparent)] Process(#[from] wheel::process::Error),
+    #[cfg(target_os = "windows")] #[error(transparent)] ProcessStatus(#[from] wheel::process::Error<std::process::ExitStatus>),
     #[error(transparent)] Reqwest(#[from] reqwest::Error),
     #[error(transparent)] Task(#[from] tokio::task::JoinError),
     #[error(transparent)] Url(#[from] url::ParseError),
-    #[error(transparent)] Wheel(#[from] wheel::Error),
     #[cfg(target_os = "windows")] #[error(transparent)] Winver(#[from] winver::Error),
 
     #[error(transparent)] Zip(#[from] async_zip::error::ZipError),
@@ -401,7 +404,7 @@ impl State {
                                     Emulator::Pj64V4 => "--emulator=pj64v4",
                                     _ => unreachable!(),
                                 };
-                                tokio::task::spawn_blocking(move || Ok::<_, Error>(runas::Command::new(env::current_exe()?).arg(arg).gui(true).status().at_command("runas")?.check("runas")?)).await??;
+                                tokio::task::spawn_blocking(move || Ok::<_, Error>(runas::Command::new(env::current_exe().at_unknown()?).arg(arg).gui(true).status().at_command("runas")?.check("runas")?)).await??;
                                 Ok(Message::Exit)
                             })
                         }
@@ -491,7 +494,7 @@ impl State {
                                 fs::create_dir_all(&bizhawk_dir).await?;
                                 #[cfg(target_os = "linux")] {
                                     if which("apt").is_ok() && which("zenity").is_ok() {
-                                        let password_prompt = BaseDirectories::new().place_cache_file("midos-house/password-prompt.sh")?;
+                                        let password_prompt = BaseDirectories::new().place_cache_file("midos-house/password-prompt.sh").at_unknown()?;
                                         fs::write(&password_prompt, include_bytes!("../../../assets/password-prompt.sh")).await?;
                                         let mut perms = fs::metadata(&password_prompt).await?.permissions();
                                         perms.set_mode(0o755);
@@ -527,8 +530,8 @@ impl State {
                                     {
                                         let mut buf = Vec::default();
                                         zip_file.reader_with_entry(0).await?.read_to_end_checked(&mut buf).await?;
-                                        let prereqs = tempfile::Builder::new().prefix("bizhawk_prereqs_").suffix(".exe").tempfile()?;
-                                        tokio::fs::File::from_std(prereqs.reopen()?).write_all(&buf).await?;
+                                        let prereqs = tempfile::Builder::new().prefix("bizhawk_prereqs_").suffix(".exe").tempfile().at_unknown()?;
+                                        tokio::fs::File::from_std(prereqs.reopen().at(prereqs.path())?).write_all(&buf).await.at(prereqs.path())?;
                                         let prereqs_path = prereqs.into_temp_path();
                                         runas::Command::new(&prereqs_path).status().at_command("runas")?.check("BizHawk-Prereqs")?; //TODO show message in GUI saying to check the BizHawk-Prereqs GUI
                                     }
@@ -543,7 +546,7 @@ impl State {
                                 let response = http_client.get(asset.browser_download_url).send().await?.error_for_status()?.bytes().await?;
                                 #[cfg(target_os = "linux")] {
                                     let tar_file = async_compression::tokio::bufread::GzipDecoder::new(Cursor::new(Vec::from(response)));
-                                    tokio_tar::Archive::new(tar_file).unpack(&bizhawk_dir).await?;
+                                    tokio_tar::Archive::new(tar_file).unpack(&bizhawk_dir).await.at(&bizhawk_dir)?;
                                     fix_bizhawk_permissions(bizhawk_dir).await?;
                                 }
                                 #[cfg(target_os = "windows")] {
@@ -592,8 +595,8 @@ impl State {
                                     .attributes.borrow()
                                     .get("href").ok_or(Error::ParsePj64Html)?)?;
                                 {
-                                    let installer = tempfile::Builder::new().prefix("pj64-installer-").suffix(".exe").tempfile()?;
-                                    io::copy_buf(&mut StreamReader::new(http_client.get(download_url).send().await?.error_for_status()?.bytes_stream().map_err(io_error_from_reqwest)), &mut tokio::fs::File::from_std(installer.reopen()?)).await?;
+                                    let installer = tempfile::Builder::new().prefix("pj64-installer-").suffix(".exe").tempfile().at_unknown()?;
+                                    io::copy_buf(&mut StreamReader::new(http_client.get(download_url).send().await?.error_for_status()?.bytes_stream().map_err(io_error_from_reqwest)), &mut tokio::fs::File::from_std(installer.reopen().at(installer.path())?)).await.at(installer.path())?;
                                     let installer_path = installer.into_temp_path();
                                     let mut installer = tokio::process::Command::new(&installer_path);
                                     installer.arg("/SILENT");
@@ -677,7 +680,7 @@ impl State {
                         let response = http_client.get(asset.browser_download_url).send().await?.error_for_status()?.bytes().await?;
                         #[cfg(target_os = "linux")] {
                             let tar_file = async_compression::tokio::bufread::GzipDecoder::new(Cursor::new(Vec::from(response)));
-                            tokio_tar::Archive::new(tar_file).unpack(emulator_path_buf).await?;
+                            tokio_tar::Archive::new(tar_file).unpack(&emulator_path_buf).await.at(emulator_path_buf)?;
                         }
                         #[cfg(target_os = "windows")] {
                             let zip_file = async_zip::base::read::mem::ZipFileReader::new(response.into()).await?;
@@ -756,16 +759,16 @@ impl State {
                 self.page = Page::Error(Arc::new(Error::CopyDebugInfo), false);
             },
             Message::DevFenhlGitHub => if let Err(e) = open("https://github.com/fenhl/OoT-Randomizer") {
-                self.page = Page::Error(Arc::new(e.into()), false);
+                self.page = Page::Error(Arc::new(Error::Io(wheel::io::Error { inner: e, context: wheel::io::ErrorContext::Unknown })), false);
             },
             Message::DevFenhlWeb => if let Err(e) = open("https://ootrandomizer.com/generatorDev?version=devFenhl_") {
-                self.page = Page::Error(Arc::new(e.into()), false);
+                self.page = Page::Error(Arc::new(Error::Io(wheel::io::Error { inner: e, context: wheel::io::ErrorContext::Unknown })), false);
             },
             Message::DiscordChannel => if let Err(e) = open("https://discord.com/channels/274180765816848384/476723801032491008") {
-                self.page = Page::Error(Arc::new(e.into()), false);
+                self.page = Page::Error(Arc::new(Error::Io(wheel::io::Error { inner: e, context: wheel::io::ErrorContext::Unknown })), false);
             },
             Message::DiscordInvite => if let Err(e) = open("https://discord.gg/BGRrKKn") {
-                self.page = Page::Error(Arc::new(e.into()), false);
+                self.page = Page::Error(Arc::new(Error::Io(wheel::io::Error { inner: e, context: wheel::io::ErrorContext::Unknown })), false);
             },
             Message::EmulatorPath(new_path) => if let Page::LocateEmulator { ref mut emulator_path, .. } = self.page { *emulator_path = new_path },
             Message::Error(e) => self.page = Page::Error(e, false),
@@ -903,7 +906,7 @@ impl State {
                             config.debugger.debugger = 1;
                             match fs::write(config_path, serde_ini::to_vec(&config)?).await {
                                 Ok(_) => Ok(Message::MultiworldInstalled),
-                                Err(wheel::Error::Io { inner, .. }) if inner.raw_os_error() == Some(32) => Ok(Message::ConfigWriteFailed),
+                                Err(wheel::io::Error { inner, .. }) if inner.raw_os_error() == Some(32) => Ok(Message::ConfigWriteFailed),
                                 Err(e) => Err(e.into()),
                             }
                         })
@@ -961,17 +964,17 @@ impl State {
                 };
                 issue_url.query_pairs_mut().append_pair("body", &e.to_markdown());
                 if let Err(e) = open(issue_url.to_string()) {
-                    self.page = Page::Error(Arc::new(e.into()), false);
+                    self.page = Page::Error(Arc::new(Error::Io(wheel::io::Error { inner: e, context: wheel::io::ErrorContext::Unknown })), false);
                 }
             } else {
                 self.page = Page::Error(Arc::new(Error::CopyDebugInfo), false);
             },
             Message::Nop => {}
             Message::OotmmMultiworldGuide => if let Err(e) = open("https://ootmm.com/multiplayer") {
-                self.page = Page::Error(Arc::new(e.into()), false);
+                self.page = Page::Error(Arc::new(Error::Io(wheel::io::Error { inner: e, context: wheel::io::ErrorContext::Unknown })), false);
             },
             Message::PlatformSupport => if let Err(e) = open("https://midos.house/mw/platforms") {
-                self.page = Page::Error(Arc::new(e.into()), false);
+                self.page = Page::Error(Arc::new(Error::Io(wheel::io::Error { inner: e, context: wheel::io::ErrorContext::Unknown })), false);
             },
             Message::Project64Error(kind) => if let Page::LocateEmulator { ref emulator_path, ref multiworld_path, .. } = self.page {
                 self.page = Page::Project64Error { emulator_path: emulator_path.clone(), multiworld_path: multiworld_path.clone(), kind };
@@ -1249,7 +1252,7 @@ struct Args {
 fn main(Args { mut emulator }: Args) -> iced::Result {
     fn theme(_: &State) -> Option<Theme> { wheel::gui::theme() }
 
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     // RefCell as workaround for https://github.com/iced-rs/iced/issues/3080
     let (icon, icon_error) = match icon::from_file_data(include_bytes!("../../../assets/icon.ico"), Some(ImageFormat::Ico)) {
         Ok(icon) => (Some(icon), RefCell::new(None)),

@@ -45,21 +45,46 @@ impl From<crate::Player> for Player {
     }
 }
 
+fn make_one() -> NonZeroU8 { NonZeroU8::new(1).unwrap() }
+
+#[derive(Debug, Deserialize, Protocol)]
+pub struct SpoilerLogSettings {
+    #[serde(default = "make_one")]
+    pub world_count: NonZeroU8,
+    #[serde(default)]
+    pub lacs_condition: ootr_utils::spoiler::LacsCondition,
+    #[serde(default)]
+    pub bridge: ootr_utils::spoiler::Bridge,
+    #[serde(default)]
+    pub shuffle_ganon_bosskey: ootr_utils::spoiler::ShuffleGanonBosskey,
+    #[serde(default)]
+    pub keyring_give_bk: bool,
+    #[serde(default, alias = "bombchus_in_logic")]
+    pub free_bombchu_drops: bool,
+    #[serde(default)]
+    pub correct_chest_sizes: bool,
+    pub correct_chest_appearances: Option<ootr_utils::spoiler::CorrectChestAppearances>,
+    #[serde(default)]
+    pub minor_items_as_major_chest: ootr_utils::spoiler::MinorItemsAsMajorChest,
+    #[serde(default)]
+    pub invisible_chests: bool,
+}
+
 #[derive(Debug, Deserialize, Protocol)]
 pub struct SpoilerLog {
     pub file_hash: [HashIcon; 5],
     #[serde(rename = ":version")]
     pub version: ootr_utils::Version,
     #[serde(deserialize_with = "ootr_utils::spoiler::deserialize_multiworld")]
-    pub settings: Vec<ootr_utils::spoiler::Settings>,
+    pub settings: Vec<SpoilerLogSettings>,
     #[serde(deserialize_with = "ootr_utils::spoiler::deserialize_multiworld")]
     pub randomized_settings: Vec<ootr_utils::spoiler::RandomizedSettings>,
     #[serde(deserialize_with = "ootr_utils::spoiler::deserialize_multiworld")]
     pub locations: Vec<BTreeMap<String, ootr_utils::spoiler::Item>>,
 }
 
-impl From<ootr_utils::spoiler::Settings> for latest::SpoilerLogSettings {
-    fn from(ootr_utils::spoiler::Settings { keyring_give_bk, .. }: ootr_utils::spoiler::Settings) -> Self {
+impl From<SpoilerLogSettings> for latest::SpoilerLogSettings {
+    fn from(SpoilerLogSettings { keyring_give_bk, .. }: SpoilerLogSettings) -> Self {
         Self { keyring_give_bk }
     }
 }
@@ -258,13 +283,13 @@ impl From<unversioned::ServerMessage> for Option<ServerMessage> {
 }
 
 pub(crate) async fn read_owned<R: Stream<Item = Result<tungstenite::Message, tungstenite::Error>> + Unpin + Send + 'static>(reader: R) -> Result<(R, unversioned::ClientMessage), async_proto::ReadError> {
-    let (reader, msg) = ClientMessage::read_ws_owned021(reader).await?;
+    let (reader, msg) = ClientMessage::read_ws_owned030(reader).await?;
     Ok((reader, msg.try_into()?))
 }
 
 pub(crate) async fn write(writer: &mut (impl Sink<tungstenite::Message, Error = tungstenite::Error> + Unpin + Send), msg: unversioned::ServerMessage) -> Result<(), async_proto::WriteError> {
     if let Some(msg) = Option::<ServerMessage>::from(msg) {
-        msg.write_ws021(writer).await?;
+        msg.write_ws030(writer).await?;
     }
     Ok(())
 }

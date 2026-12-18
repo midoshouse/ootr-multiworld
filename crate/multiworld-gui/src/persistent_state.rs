@@ -7,6 +7,7 @@ use {
     if_chain::if_chain,
     log_lock::*,
     ootr_utils::spoiler::HashIcon,
+    wheel::io::Annotate as _,
 };
 #[cfg(unix)] use xdg::BaseDirectories;
 #[cfg(windows)] use directories::ProjectDirs;
@@ -32,9 +33,8 @@ pub(crate) struct PersistentState(ArcRwLock<Data>);
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum Error {
-    #[error(transparent)] Io(#[from] std::io::Error),
+    #[error(transparent)] Io(#[from] wheel::io::Error),
     #[error(transparent)] Read(#[from] async_proto::ReadError),
-    #[error(transparent)] Wheel(#[from] wheel::Error),
     #[error(transparent)] Write(#[from] async_proto::WriteError),
     #[cfg(windows)]
     #[error("failed to find project folder")]
@@ -54,7 +54,7 @@ impl PersistentState {
         Ok(if_chain! {
             if let Some(path) = path;
             if path.exists();
-            let mut file = File::open(path)?;
+            let mut file = File::open(&path).at(path)?;
             if u8::read_sync(&mut file)? == VERSION;
             then {
                 Self(ArcRwLock::new(Data::read_sync(&mut file)?))
@@ -68,7 +68,7 @@ impl PersistentState {
         let output = lock!(@write state = self.0; f(&mut *state));
         let path = {
             #[cfg(unix)] {
-                BaseDirectories::new().place_data_file("midos-house/multiworld-state.asyncproto")?
+                BaseDirectories::new().place_data_file("midos-house/multiworld-state.asyncproto").at_unknown()?
             }
             #[cfg(windows)] {
                 let project_dirs = ProjectDirs::from("net", "Fenhl", "OoTR Multiworld").ok_or(Error::ProjectDirs)?;

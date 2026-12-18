@@ -39,7 +39,10 @@ use {
     },
     wheel::{
         fs,
-        traits::IoResultExt as _,
+        io::{
+            Annotate as _,
+            ResultExt as _,
+        },
     },
     multiworld::{
         ClientKind,
@@ -91,7 +94,7 @@ pub(crate) enum ClientMessage {
     },
 }
 
-pub(crate) async fn listen<C: ClientKind + 'static>(db_pool: PgPool, rooms: Rooms<C>, mut shutdown: rocket::Shutdown, maintenance: Arc<watch::Sender<Option<(DateTime<Utc>, Duration)>>>) -> wheel::Result<()> {
+pub(crate) async fn listen<C: ClientKind + 'static>(db_pool: PgPool, rooms: Rooms<C>, mut shutdown: rocket::Shutdown, maintenance: Arc<watch::Sender<Option<(DateTime<Utc>, Duration)>>>) -> wheel::io::Result<()> {
     fs::remove_file(PATH).await.missing_ok()?;
     let listener = UnixListener::bind(PATH).at(PATH)?;
     loop {

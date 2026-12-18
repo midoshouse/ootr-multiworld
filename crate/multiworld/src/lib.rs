@@ -71,9 +71,9 @@ use {
             oneshot,
         },
     },
-    wheel::traits::{
-        IoResultExt as _,
-        IsNetworkError,
+    wheel::{
+        io::Annotate as _,
+        traits::IsNetworkError,
     },
     crate::ws::{
         ServerError,
@@ -102,7 +102,6 @@ use {
 
 pub mod config;
 pub mod frontend;
-pub mod github;
 pub mod ws;
 
 pub const DEFAULT_TCP_PORT: u16 = 24809; //TODO use for LAN support (https://github.com/midoshouse/ootr-multiworld/issues/3)
@@ -611,7 +610,7 @@ pub enum RoomAuth {
 }
 
 impl RoomAuth {
-    pub async fn availability(&self, logged_in_as_admin: bool, midos_house_user_id: Option<u64>) -> wheel::Result<RoomAvailability> {
+    pub async fn availability(&self, logged_in_as_admin: bool, midos_house_user_id: Option<u64>) -> Result<RoomAvailability, wheel::process::Error<std::process::ExitStatus>> {
         Ok(if logged_in_as_admin {
             RoomAvailability::Open
         } else {
@@ -843,25 +842,16 @@ fn format_opt_hash(hash: Option<[HashIcon; 5]>) -> String {
     }
 }
 
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug, thiserror::Error, IsNetworkError)]
 pub enum RoomError {
-    #[error(transparent)] Wheel(#[from] wheel::Error),
+    #[error(transparent)] Process(#[from] wheel::process::Error),
     #[error(transparent)] Write(#[from] async_proto::WriteError),
     #[error("this room is for a different seed: server has {} but client has {}", format_opt_hash(*.server), format_opt_hash(*.client))]
+    #[is_network_error = false]
     FileHash {
         server: Option<[HashIcon; 5]>,
         client: Option<[HashIcon; 5]>,
     },
-}
-
-impl IsNetworkError for RoomError {
-    fn is_network_error(&self) -> bool {
-        match self {
-            Self::Wheel(e) => e.is_network_error(),
-            Self::Write(e) => e.is_network_error(),
-            Self::FileHash { .. } => false,
-        }
-    }
 }
 
 impl<C: ClientKind> Room<C> {
@@ -934,7 +924,7 @@ impl<C: ClientKind> Room<C> {
             }
         }
         if let Some((ref tracker_room_name, ref mut sock)) = self.tracker_state {
-            let _ = oottracker::websocket::ClientMessage::MwDeleteRoom { room: tracker_room_name.clone() }.write_ws021(sock).await;
+            let _ = oottracker::websocket::ClientMessage::MwDeleteRoom { room: tracker_room_name.clone() }.write_ws030(sock).await;
         }
         Ok(())
     }
@@ -1008,7 +998,7 @@ impl<C: ClientKind> Room<C> {
             self.write(client_id, unversioned::ServerMessage::ItemQueue(queue)).await?;
         }
         if let Some((ref tracker_room_name, ref mut sock)) = self.tracker_state {
-            oottracker::websocket::ClientMessage::MwResetPlayer { room: tracker_room_name.clone(), world, save }.write_ws021(sock).await?;
+            oottracker::websocket::ClientMessage::MwResetPlayer { room: tracker_room_name.clone(), world, save }.write_ws030(sock).await?;
         }
         Ok(true)
     }
@@ -1058,7 +1048,7 @@ impl<C: ClientKind> Room<C> {
             oottracker::websocket::ClientMessage::MwQueueItem {
                 room: tracker_room_name.clone(),
                 source_world, key, kind, target_world,
-            }.write_ws021(sock).await?;
+            }.write_ws030(sock).await?;
             if verbose_logging { println!("tracker updated") }
         } else {
             if verbose_logging { println!("no tracker room") }
@@ -1192,7 +1182,7 @@ impl<C: ClientKind> Room<C> {
         } else {
             self.file_hash = Some(Some(spoiler_log.file_hash));
         }
-        spoiler_log.version.clone_repo(false).await?;
+        spoiler_log.version.clone_repo(false, false).await?;
         let py_modules = spoiler_log.version.py_modules("/usr/bin/python3", false)?;
         let mut items_to_queue = Vec::default();
         let world_locations = spoiler_log.locations.get(usize::from(source_world.get() - 1)).ok_or(SendAllError::NoSuchWorld)?;
@@ -1232,7 +1222,7 @@ impl<C: ClientKind> Room<C> {
                 self.write_all(&unversioned::ServerMessage::ProgressiveItems { world, state: new_progressive_items.bits() }).await?;
             }
             if let Some((ref tracker_room_name, ref mut sock)) = self.tracker_state {
-                oottracker::websocket::ClientMessage::MwResetPlayer { room: tracker_room_name.clone(), world, save }.write_ws021(sock).await?;
+                oottracker::websocket::ClientMessage::MwResetPlayer { room: tracker_room_name.clone(), world, save }.write_ws030(sock).await?;
             }
         }
         Ok(())
@@ -1243,7 +1233,7 @@ impl<C: ClientKind> Room<C> {
         client.tracker_state.knowledge.dungeon_reward_locations.insert(reward, location);
         if let Some(Player { world, .. }) = client.player {
             if let Some((ref tracker_room_name, ref mut sock)) = self.tracker_state {
-                oottracker::websocket::ClientMessage::MwDungeonRewardLocation { room: tracker_room_name.clone(), world, reward, location }.write_ws021(sock).await?;
+                oottracker::websocket::ClientMessage::MwDungeonRewardLocation { room: tracker_room_name.clone(), world, reward, location }.write_ws030(sock).await?;
             }
         }
         Ok(())
@@ -1253,7 +1243,7 @@ impl<C: ClientKind> Room<C> {
         if let Some(client) = self.clients.get_mut(&client_id) {
             if let Some(Player { world, .. }) = client.player {
                 if let Some((ref tracker_room_name, ref mut sock)) = self.tracker_state {
-                    oottracker::websocket::ClientMessage::MwCurrentScene { room: tracker_room_name.clone(), world, scene }.write_ws021(sock).await?;
+                    oottracker::websocket::ClientMessage::MwCurrentScene { room: tracker_room_name.clone(), world, scene }.write_ws030(sock).await?;
                 }
             }
         }
@@ -1276,7 +1266,7 @@ impl<C: ClientKind> Room<C> {
             context: async_proto::ErrorContext::Custom(format!("multiworld::Room::init_tracker")),
             kind: e.into(),
         })?.0;
-        oottracker::websocket::ClientMessage::MwCreateRoom { room: tracker_room_name.clone(), worlds }.write_ws021(&mut sock).await?;
+        oottracker::websocket::ClientMessage::MwCreateRoom { room: tracker_room_name.clone(), worlds }.write_ws030(&mut sock).await?;
         self.tracker_state = Some((tracker_room_name, sock));
         Ok(())
     }
@@ -1891,7 +1881,7 @@ pub fn format_room_state(players: &[Player], num_unassigned_clients: u8, my_worl
 /// BizHawk for Linux comes with misconfigured file permissions.
 /// See <https://aur.archlinux.org/cgit/aur.git/tree/PKGBUILD?h=bizhawk-monort>
 #[cfg(target_os = "linux")]
-pub fn fix_bizhawk_permissions(path: PathBuf) -> Pin<Box<dyn Future<Output = wheel::Result> + Send>> {
+pub fn fix_bizhawk_permissions(path: PathBuf) -> Pin<Box<dyn Future<Output = wheel::io::Result> + Send>> {
     Box::pin(async move {
         let metadata = fs::metadata(&path).await?;
         if metadata.is_dir() {

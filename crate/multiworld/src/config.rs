@@ -11,6 +11,7 @@ use {
         Serialize,
     },
     url::Url,
+    wheel::io::Annotate as _,
     crate::frontend::Kind as Frontend,
 };
 #[cfg(unix)] use xdg::BaseDirectories;
@@ -35,9 +36,9 @@ pub struct Config {
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    #[error(transparent)] Io(#[from] std::io::Error),
+    #[error(transparent)] FsJson(#[from] wheel::fs::JsonError),
+    #[error(transparent)] Io(#[from] wheel::io::Error),
     #[error(transparent)] Json(#[from] serde_json::Error),
-    #[error(transparent)] Wheel(#[from] wheel::Error),
     #[cfg(windows)]
     #[error("failed to find project folder")]
     ProjectDirs,
@@ -57,7 +58,7 @@ impl Config {
             if let Some(path) = path;
             if path.exists();
             then {
-                serde_json::from_str(&fs::read_to_string(path)?)?
+                serde_json::from_str(&fs::read_to_string(&path).at(path)?)?
             } else {
                 Self::default()
             }
@@ -87,7 +88,7 @@ impl Config {
     pub async fn save(&self) -> Result<(), Error> {
         let path = {
             #[cfg(unix)] {
-                BaseDirectories::new().place_config_file("midos-house/multiworld.json")?
+                BaseDirectories::new().place_config_file("midos-house/multiworld.json").at_unknown()?
             }
             #[cfg(windows)] {
                 let project_dirs = ProjectDirs::from("net", "Fenhl", "OoTR Multiworld").ok_or(Error::ProjectDirs)?;

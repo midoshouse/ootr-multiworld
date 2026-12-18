@@ -21,10 +21,8 @@ use {
             self,
             File,
         },
-        traits::{
-            AsyncCommandOutputExt as _,
-            IoResultExt as _,
-        },
+        io::Annotate as _,
+        process::AsyncCommandOutputExt as _,
     },
 };
 
@@ -38,7 +36,7 @@ struct Args {
 }
 
 #[wheel::main]
-async fn main(Args { new_version }: Args) -> wheel::Result {
+async fn main(Args { new_version }: Args) -> Result<(), wheel::process::Error> {
     //TODO make sure stage is clean
     let cask = fs::read_to_string(CASK_PATH).await?;
     let mut lines = cask.lines().map(Cow::Borrowed).collect_vec();

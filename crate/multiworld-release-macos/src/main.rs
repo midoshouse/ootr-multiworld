@@ -8,7 +8,6 @@ use {
     serde::Deserialize,
     tokio::{
         io::{
-            self,
             AsyncWriteExt as _,
             stdout,
         },
@@ -16,10 +15,11 @@ use {
     },
     wheel::{
         fs,
-        traits::{
-            AsyncCommandOutputExt as _,
-            IoResultExt as _,
+        io::{
+            Annotate as _,
+            ResultExt as _,
         },
+        process::AsyncCommandOutputExt as _,
     },
     multiworld::MacReleaseMessage,
 };
@@ -50,10 +50,10 @@ struct Args {
 enum Error {
     #[error(transparent)] DirLock(#[from] dir_lock::Error),
     #[error(transparent)] Env(#[from] env::VarError),
-    #[error(transparent)] Io(#[from] io::Error),
+    #[error(transparent)] Io(#[from] wheel::io::Error),
     #[error(transparent)] Plist(#[from] plist::Error),
+    #[error(transparent)] Process(#[from] wheel::process::Error),
     #[error(transparent)] Toml(#[from] toml::de::Error),
-    #[error(transparent)] Wheel(#[from] wheel::Error),
     #[error(transparent)] Write(#[from] async_proto::WriteError),
 }
 
@@ -68,7 +68,7 @@ async fn main(Args { human_readable_output }: Args) -> Result<(), Error> {
                 println!("{msg:?}");
             } else {
                 msg.write(&mut stdout).await?;
-                stdout.flush().await?;
+                stdout.flush().await.at_stdout()?;
             }
         }};
     }

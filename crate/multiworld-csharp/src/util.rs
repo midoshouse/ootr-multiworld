@@ -3,7 +3,7 @@ use {
         Path,
         PathBuf,
     },
-    wheel::traits::IoResultExt as _,
+    wheel::io::Annotate as _,
 };
 #[cfg(unix)] use std::fs;
 #[cfg(windows)] use {
@@ -23,7 +23,7 @@ use {
     },
 };
 
-pub(crate) fn absolute_path(path: impl AsRef<Path>) -> wheel::Result<PathBuf> {
+pub(crate) fn absolute_path(path: impl AsRef<Path>) -> wheel::io::Result<PathBuf> {
     let path = path.as_ref();
     #[cfg(unix)] {
         fs::canonicalize(path).at(path)

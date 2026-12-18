@@ -35,7 +35,7 @@ use {
     libc::c_char,
     once_cell::sync::Lazy,
     ootr_utils::spoiler::HashIcon,
-    wheel::traits::IoResultExt as _,
+    wheel::io::Annotate as _,
     multiworld_derive::csharp_ffi,
     multiworld::{
         HintArea,
@@ -211,9 +211,9 @@ impl StringHandle {
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
+    #[error(transparent)] Io(#[from] wheel::io::Error),
     #[error(transparent)] ParseInt(#[from] std::num::ParseIntError),
     #[error(transparent)] Read(#[from] async_proto::ReadError),
-    #[error(transparent)] Wheel(#[from] wheel::Error),
     #[cfg(windows)] #[error(transparent)] Winver(#[from] winver::Error),
     #[error(transparent)] Write(#[from] async_proto::WriteError),
     #[error("current executable at filesystem root")]

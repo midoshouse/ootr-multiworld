@@ -59,20 +59,16 @@ use {
             self,
             File,
         },
-        io_error_from_reqwest,
-        traits::{
-            IoResultExt as _,
-            ResultNeverErrExt as _,
-            SyncCommandOutputExt as _,
-        },
-    },
-    multiworld::{
-        config::Config,
         github::{
             ReleaseAsset,
             Repo,
         },
+        io::Annotate as _,
+        io_error_from_reqwest,
+        process::SyncCommandOutputExt as _,
+        traits::ResultNeverErrExt as _,
     },
+    multiworld::config::Config,
     crate::util::absolute_path,
 };
 #[cfg(unix)] use {
@@ -90,12 +86,13 @@ mod util;
 #[derive(Debug, thiserror::Error)]
 enum Error {
     #[error(transparent)] Config(#[from] multiworld::config::Error),
+    #[error(transparent)] GitHub(#[from] wheel::github::Error),
     #[error(transparent)] Icon(#[from] icon::Error),
+    #[error(transparent)] Io(#[from] wheel::io::Error),
     #[error(transparent)] Reqwest(#[from] reqwest::Error),
     #[error(transparent)] SemVer(#[from] semver::Error),
     #[error(transparent)] Task(#[from] tokio::task::JoinError),
     #[error(transparent)] Url(#[from] url::ParseError),
-    #[error(transparent)] Wheel(#[from] wheel::Error),
     #[error(transparent)] Zip(#[from] async_zip::error::ZipError),
     #[error("The update requires an older version of BizHawk. Update manually at your own risk, or ask Fenhl to release a new version.")]
     BizHawkVersionRegression,
@@ -113,7 +110,7 @@ enum Error {
     Pj64Script {
         temp_path: PathBuf,
         script_path: PathBuf,
-        source: wheel::Error,
+        source: wheel::process::Error<std::process::ExitStatus>,
     },
     #[error("failed to locate Program Files folder")]
     ProgramFiles,
@@ -560,7 +557,7 @@ impl App {
     }
 }
 
-fn pj64script(src: &Path, dst: &Path) -> wheel::Result {
+fn pj64script(src: &Path, dst: &Path) -> wheel::io::Result {
     let is_same_drive = {
         #[cfg(windows)] {
             src.components().find_map(|component| if let std::path::Component::Prefix(prefix) = component { Some(prefix) } else { None })
@@ -615,7 +612,7 @@ enum Args {
 enum MainError {
     #[error(transparent)] Config(#[from] multiworld::config::Error),
     #[error(transparent)] Iced(#[from] iced::Error),
-    #[error(transparent)] Wheel(#[from] wheel::Error),
+    #[error(transparent)] Io(#[from] wheel::io::Error),
     #[cfg(windows)]
     #[error("user folder not found")]
     MissingHomeDir,
@@ -625,7 +622,7 @@ enum MainError {
 fn main(args: Args) -> Result<(), MainError> {
     fn theme(_: &App) -> Option<Theme> { wheel::gui::theme() }
 
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     match args {
         Args::Emu(args) => {
             // RefCell as workaround for https://github.com/iced-rs/iced/issues/3080
@@ -678,7 +675,7 @@ fn main(args: Args) -> Result<(), MainError> {
                 };
                 write!(std::fs::File::create(&path).at(&path)?, "{} error in pj64script subcommand: {e}\ndebug info: {e:?}", Utc::now().format("%Y-%m-%d %H:%M:%S")).at(path)?;
             }
-            return Err(MainError::Wheel(e))
+            return Err(MainError::Io(e))
         },
     }
     Ok(())

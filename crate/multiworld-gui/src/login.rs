@@ -61,8 +61,22 @@ const PORT: u16 = 24819;
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum Error {
-    #[error(transparent)] Rocket(#[from] rocket::Error),
     #[error(transparent)] Url(#[from] url::ParseError),
+    /// Workaround for `rocket::Error` not implementing `Sync`, which is required to store the error in an `Arc`, which is required because `Message` must be `Clone`
+    #[error("{display}")]
+    Rocket {
+        display: String,
+        debug: String,
+    },
+}
+
+impl From<rocket::Error> for Error {
+    fn from(e: rocket::Error) -> Self {
+        Self::Rocket {
+            display: e.to_string(),
+            debug: format!("{e:?}"),
+        }
+    }
 }
 
 pub(crate) fn oauth_client(provider: Provider) -> Result<BasicClient, url::ParseError> {
@@ -138,16 +152,16 @@ impl Recipe for Subscription {
                 auth_request.url()
             };
             let (token_tx, token_rx) = mpsc::channel::<(String, Option<String>)>(1);
-            let mut rocket = rocket::custom(rocket::Config {
-                log_level: rocket::config::LogLevel::Critical,
-                port: PORT,
-                shutdown: rocket::config::Shutdown {
+            let mut rocket = rocket::custom(rocket::Config::figment().merge(rocket::Config {
+                log_level: Some(rocket::config::Level::ERROR),
+                shutdown: rocket::shutdown::ShutdownConfig {
                     grace: 30,
                     mercy: 30,
-                    ..rocket::config::Shutdown::default()
+                    ..rocket::shutdown::ShutdownConfig::default()
                 },
                 ..rocket::Config::default()
-            }).mount("/", match provider {
+            }).merge(("port", PORT))) //TODO report issue for lack of typed interface to set port, see https://github.com/rwf2/Rocket/commit/fd294049c784cb52680a423616fadc29d57fa25b
+            .mount("/", match provider {
                 Provider::RaceTime => rocket::routes![racetime_callback],
                 Provider::Discord => rocket::routes![discord_callback],
             })
